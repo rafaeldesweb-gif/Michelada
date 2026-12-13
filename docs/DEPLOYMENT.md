@@ -11,7 +11,7 @@ docker compose --env-file deploy.env up -d --build
 Invoke-RestMethod http://localhost:8080/api/health
 ```
 
-La primera inicialización crea MySQL, aplica `database/mysql/001_michelada.sql`, carga planes/negocios/historias y crea el Superadmin indicado en `BOOTSTRAP_ADMIN_EMAIL` y `BOOTSTRAP_ADMIN_PASSWORD`. Tras iniciar sesión por primera vez, elimina esas dos variables de `deploy.env` y reinicia el servicio API.
+La primera inicialización crea MySQL y aplica las migraciones de `database/mysql/`. Para cargar el catálogo amplio de demostración ejecuta `npm run db:seed` con `MYSQL_URL` apuntando a la base; crea 200 negocios, medios, ubicaciones, promociones, 200 administradores, tres visitantes, cinco perfiles de negocio de demostración por plan y el superadmin Adarvel. Las credenciales están documentadas en [SEED-CREDENTIALS.md](C:\Users\Rafael\Desktop\Michelada\docs\SEED-CREDENTIALS.md). El Superadmin de despliegue también puede crearse con `BOOTSTRAP_ADMIN_EMAIL` y `BOOTSTRAP_ADMIN_PASSWORD`. Tras iniciar sesión por primera vez, elimina esas variables de `deploy.env` y reinicia el servicio API.
 
 ```powershell
 docker compose --env-file deploy.env up -d --force-recreate api

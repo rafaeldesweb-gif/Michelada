@@ -10,7 +10,7 @@ Implementado en esta base:
 - Revista con categorías, historias y tarjetas de negocios.
 - Planes en USD y entrada de códigos de oficina.
 - Mensajería local de texto.
-- Selector de los roles Usuario, Negocio, Administrador y Superadmin.
+- Selector de los perfiles Visitante, Negocio, Administrador y Superadmin.
 - Vistas resumidas de capacidades de Negocio, Oficina y Centro de mando.
 - Identidad visual coral, turquesa, lima, dorado y arena.
 

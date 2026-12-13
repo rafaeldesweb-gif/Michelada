@@ -29,7 +29,7 @@ npm run dev
 
 Después abre `http://localhost:8080`. La demo web usa la misma API, muestra la revista, historias, planes, registro/login y navegación de mensajes/perfil. Puedes pulsar `Explorar sin cuenta` para revisar la interfaz inmediatamente.
 
-El panel `Acceso de demostración` permite entrar con un botón como Usuario, Negocio, Administrador o Superadmin. Solo existe fuera de producción (`DEMO_ACCESS_ENABLED=false` lo desactiva) y no concede privilegios en un despliegue productivo.
+El panel `Acceso de demostración` permite entrar con un botón como Visitante, Negocio, Administrador o Superadmin. Solo existe fuera de producción (`DEMO_ACCESS_ENABLED=false` lo desactiva) y no concede privilegios en un despliegue productivo.
 
 ```powershell
 cd server

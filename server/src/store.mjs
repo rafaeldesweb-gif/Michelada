@@ -1,39 +1,143 @@
 import { newId, hashPassword, randomCode } from './security.mjs';
+import { allSeedUsers, businessPlanDemoUsers, businessSubscriptionPlans, createCatalog, createSeedRatings, seedCredentials } from './catalog.mjs';
 
 const now = () => new Date().toISOString();
+const operationStatus = (operation) => operation.expiresAt && operation.expiresAt <= now() ? 'EXPIRED' : 'ACTIVE';
+
+const createSeedAdminOperations = (businesses, plans, businessPlans) => {
+  const operations = [];
+  const codeCounts = [4, 6, 5, 8, 7, 9, 11];
+  const businessPlanCounts = [1, 2, 2, 3, 2, 4, 3];
+  const base = new Date();
+  base.setUTCHours(12, 0, 0, 0);
+  codeCounts.forEach((count, dayIndex) => {
+    for (let item = 0; item < count; item += 1) {
+      const plan = plans[(dayIndex + item) % plans.length];
+      const createdAt = new Date(base.getTime() - (6 - dayIndex) * 86400000 + item * 3600000).toISOString();
+      operations.push({ id: `seed-code-${dayIndex}-${item}`, type: 'INTERNET_CODE', planId: plan.id, label: 'Código de Internet vendido', detail: `${plan.name} · MIC-DEMO-${String(dayIndex * 20 + item + 1).padStart(4, '0')}`, createdAt });
+    }
+  });
+  businessPlanCounts.forEach((count, dayIndex) => {
+    for (let item = 0; item < count; item += 1) {
+      const plan = businessPlans[(dayIndex + item) % businessPlans.length];
+      const business = businesses[(dayIndex * 7 + item) % businesses.length];
+      const createdAt = new Date(base.getTime() - (6 - dayIndex) * 86400000 + (item + 1) * 3600000).toISOString();
+      operations.push({ id: `seed-business-plan-${dayIndex}-${item}`, type: 'BUSINESS_PLAN', planId: plan.id, label: 'Plan de negocio vendido', detail: `${business.name} · ${plan.name}`, createdAt });
+    }
+  });
+  return operations.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+};
+
+const buildSalesAnalytics = (operations, plans, businessPlans) => {
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date();
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - (6 - index));
+    return { key: date.toISOString().slice(0, 10), label: date.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '') };
+  });
+  const timeline = days.map((day) => ({ label: day.label.charAt(0).toUpperCase() + day.label.slice(1), codes: 0, businessPlans: 0 }));
+  const codesByPlan = new Map(plans.map((plan) => [plan.id, { planId: plan.id, planName: plan.name, count: 0 }]));
+  const businessPlansByType = new Map(businessPlans.map((plan) => [plan.id, { planId: plan.id, planName: plan.name, count: 0 }]));
+  for (const operation of operations) {
+    const key = String(operation.createdAt).slice(0, 10);
+    const dayIndex = days.findIndex((day) => day.key === key);
+    if (dayIndex < 0) continue;
+    if (operation.type === 'INTERNET_CODE') {
+      timeline[dayIndex].codes += 1;
+      if (codesByPlan.has(operation.planId)) codesByPlan.get(operation.planId).count += 1;
+    }
+    if (operation.type === 'BUSINESS_PLAN') {
+      timeline[dayIndex].businessPlans += 1;
+      if (businessPlansByType.has(operation.planId)) businessPlansByType.get(operation.planId).count += 1;
+    }
+  }
+  return { timeline, codesByPlan: [...codesByPlan.values()], businessPlansByType: [...businessPlansByType.values()], totals: { codes: timeline.reduce((sum, item) => sum + item.codes, 0), businessPlans: timeline.reduce((sum, item) => sum + item.businessPlans, 0) } };
+};
+
+const reportRange = ({ period = 'TODAY', from, to } = {}) => {
+  const today = new Date();
+  const todayKey = today.toISOString().slice(0, 10);
+  const startKey = period === 'WEEK' ? new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10) : period === 'RANGE' && from ? from : todayKey;
+  const endKey = period === 'RANGE' && to ? to : todayKey;
+  const start = new Date(`${startKey}T00:00:00.000Z`);
+  const end = new Date(`${endKey}T23:59:59.999Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) throw new Error('INVALID_REPORT_RANGE');
+  return { start, end, from: startKey, to: endKey };
+};
+
+const createSeedAdminPayments = (operations, plans, businessPlans) => {
+  const codePlanPrices = new Map(plans.map((plan) => [plan.id, plan]));
+  const businessPlanPrices = new Map([['basico', 2500], ['impulso', 5000], ['bisness', 10000], ['vip', 15000], ['elite', 25000]]);
+  const methods = ['CASH', 'CARD', 'TRANSFER'];
+  const businessPlanNames = new Map(businessPlans.map((plan) => [plan.id, plan.name]));
+  return operations.filter((operation) => operation.type === 'INTERNET_CODE' || operation.type === 'BUSINESS_PLAN').map((operation, index) => ({ id: `seed-payment-${index}`, operationId: operation.id, saleType: operation.type, planId: operation.planId, planName: operation.type === 'INTERNET_CODE' ? codePlanPrices.get(operation.planId)?.name : businessPlanNames.get(operation.planId), paymentMethod: methods[index % methods.length], amountCents: operation.type === 'INTERNET_CODE' ? codePlanPrices.get(operation.planId)?.priceUsdCents || 100 : businessPlanPrices.get(operation.planId) || 100, paidAt: operation.createdAt }));
+};
+const seedPaidBusinessSubscriptions = (state) => {
+  const planIds = ['basico', 'impulso', 'bisness', 'vip', 'elite'];
+  const methods = ['CASH', 'CARD', 'TRANSFER'];
+  state.businesses.slice(0, 12).forEach((business, index) => {
+    const planId = planIds[index % planIds.length];
+    const startsAt = new Date(Date.now() - (index + 1) * 86400000).toISOString();
+    state.businessSubscriptions.set(business.id, { id: `seed-subscription-${business.id}`, businessId: business.id, planId, contentMode: state.businessPlans.find((plan) => plan.id === planId)?.maxMenuItems ? (index % 2 ? 'MENU' : 'PHOTOS') : 'PHOTOS', startsAt, endsAt: new Date(Date.now() + (365 - index) * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'seed' });
+    state.adminOperations.push({ id: `seed-business-payment-${business.id}`, type: 'BUSINESS_PLAN', planId, businessId: business.id, planName: state.businessPlans.find((plan) => plan.id === planId)?.name, label: 'Plan de negocio vendido', detail: `${business.name} · ${planId} · ${methods[index % methods.length]}`, createdAt: startsAt });
+  });
+};
+
+const defaultBusinessContent = (business) => ({
+  title: business.title || business.name,
+  bannerLabel: business.promo?.title || 'Presentación del negocio',
+  slogan: business.description || business.detail || '',
+  description: business.description || business.detail || '',
+  address: business.address || business.location?.address || '',
+  phone: business.phone || '',
+  hours: business.hours || '',
+  priceRange: business.priceRange || '$',
+  bannerUrl: business.photoUrl || '',
+  photos: (business.media || []).filter((item) => item.mediaKind === 'PHOTO').map((item) => ({ id: item.id, url: item.url, label: 'Foto del catálogo', title: business.title || business.name, text: business.description || business.detail || '' })),
+  videos: (business.media || []).filter((item) => item.mediaKind === 'VIDEO').map((item) => ({ id: item.id, url: item.url, title: 'Vídeo promocional', text: '' })),
+  menuItems: [],
+});
+const contentModeForPlan = (plan, requested) => plan?.maxMenuItems && requested === 'MENU' ? 'MENU' : 'PHOTOS';
 
 const seed = () => ({
   users: new Map(),
   sessions: new Map(),
-  businesses: [
-    { id: 'business-estero', name: 'Hostería El Estero', category: 'Hospedaje', detail: 'Habitaciones y desayuno', color: '#FF5E3A', action: 'Ver muro' },
-    { id: 'business-sazon', name: 'Sazón de la Abuela', category: 'Almuerzos', detail: 'Menú del día desde $3,50', color: '#00A8B5', action: 'Pedir' },
-    { id: 'business-esquina', name: 'La Esquina 24/7', category: 'Abarrotes', detail: 'Delivery en el barrio', color: '#84CC16', action: 'Comprar' },
-    { id: 'business-rio', name: 'Río Bonito Tours', category: 'Turismo', detail: 'Paseos y reservas', color: '#FFB703', action: 'Reservar' },
-  ],
-  stories: [
-    { id: 'story-estero', businessId: 'business-estero', name: 'Hostería El Estero', text: 'Habitaciones disponibles hoy', expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString() },
-    { id: 'story-sazon', businessId: 'business-sazon', name: 'Sazón de la Abuela', text: 'Almuerzo del día listo', expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString() },
-  ],
+  businesses: createCatalog(),
+  stories: createCatalog().map((business) => ({ id: `${business.id}-story`, businessId: business.id, name: business.name, text: business.promo.title, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })),
   plans: [
-    { id: 'day', name: 'Pase del día', priceUsdCents: 100, durationHours: 24, megabytes: null },
-    { id: 'weekend', name: 'Fin de semana', priceUsdCents: 250, durationHours: 72, megabytes: null },
-    { id: 'month', name: 'Mes completo', priceUsdCents: 800, durationHours: 720, megabytes: null },
+    { id: 'day', name: 'Pase del día', priceUsdCents: 100, durationHours: 24, megabytes: 1024 },
+    { id: 'weekend', name: 'Fin de semana', priceUsdCents: 250, durationHours: 72, megabytes: 3072 },
+    { id: 'weekly', name: 'Semanal', priceUsdCents: 500, durationHours: 168, megabytes: 10240 },
+    { id: 'month', name: 'Mes completo', priceUsdCents: 1500, durationHours: 720, megabytes: 40960 },
   ],
+  businessPlans: businessSubscriptionPlans.map((plan) => ({ ...plan, features: [...plan.features] })),
   codes: new Map(),
   messages: [],
   payments: new Map(),
+  ratings: new Map(),
+  bandwidthAssignments: new Map(),
+  businessSubscriptions: new Map(),
+  businessOwners: new Map(),
+  businessContent: new Map(),
+  adminOperations: [],
+  adminPayments: [],
 });
 
 export const createMemoryStore = async () => {
   const state = seed();
+  const passwordHashes = new Map();
 
-  return {
+  const store = {
     mode: 'memory',
     async createUser({ name, email, password, role = 'USER' }) {
       const normalizedEmail = email.trim().toLowerCase();
       if ([...state.users.values()].some((user) => user.email === normalizedEmail)) throw new Error('EMAIL_ALREADY_EXISTS');
-      const user = { id: newId(), name: name.trim(), email: normalizedEmail, passwordHash: await hashPassword(password), role, acceptedLegalAt: now(), createdAt: now() };
+      let passwordHash = passwordHashes.get(password);
+      if (!passwordHash) {
+        passwordHash = await hashPassword(password);
+        passwordHashes.set(password, passwordHash);
+      }
+      const user = { id: newId(), name: name.trim(), email: normalizedEmail, passwordHash, role, acceptedLegalAt: now(), createdAt: now() };
       state.users.set(user.id, user);
       return publicUser(user);
     },
@@ -41,15 +145,27 @@ export const createMemoryStore = async () => {
       return [...state.users.values()].find((user) => user.email === email.trim().toLowerCase()) || null;
     },
     async getUser(id) { return state.users.get(id) || null; },
-    async createDemoAccess(role) {
-      const email = `demo-${role.toLowerCase()}@michelada.local`;
+    async createDemoAccess(role, planId = null) {
+      const selectedPlanUser = role === 'BUSINESS' ? businessPlanDemoUsers.find((user) => user.planId === planId) : null;
+      if (role === 'BUSINESS' && !selectedPlanUser) throw new Error('DEMO_BUSINESS_PLAN_NOT_FOUND');
+      const demoUser = selectedPlanUser || { name: `Demo ${role}`, email: `demo-${role.toLowerCase()}@michelada.local`, password: randomCode(24) };
+      const email = demoUser.email;
       let user = await this.findUserByEmail(email);
       if (!user) {
-        await this.createUser({ name: `Demo ${role}`, email, password: randomCode(24), role });
+        await this.createUser({ ...demoUser, role });
         user = await this.findUserByEmail(email);
       }
-      const session = await this.createSession(user.id, `demo-${role.toLowerCase()}`);
-      return { user, session };
+      if (role === 'BUSINESS' && selectedPlanUser) {
+        const businessIndex = businessPlanDemoUsers.findIndex((item) => item.planId === selectedPlanUser.planId);
+        const business = state.businesses[businessIndex] || state.businesses[0];
+        const plan = state.businessPlans.find((item) => item.id === selectedPlanUser.planId);
+        state.businessOwners.set(user.id, business.id);
+        state.businessSubscriptions.set(business.id, { id: `demo-subscription-${business.id}`, businessId: business.id, planId: selectedPlanUser.planId, contentMode: contentModeForPlan(plan, plan?.maxMenuItems ? (businessIndex % 2 === 0 ? 'MENU' : 'PHOTOS') : 'PHOTOS'), startsAt: now(), endsAt: new Date(Date.now() + 365 * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'demo' });
+        if (!state.businessContent.has(business.id)) state.businessContent.set(business.id, defaultBusinessContent(business));
+        user.businessId = business.id;
+      }
+      const session = await this.createSession(user.id, `demo-${role.toLowerCase()}${planId ? `-${planId}` : ''}`);
+      return { user, session, planId: selectedPlanUser?.planId || null };
     },
     async createSession(userId, deviceId) {
       for (const existing of state.sessions.values()) {
@@ -69,21 +185,150 @@ export const createMemoryStore = async () => {
       const session = state.sessions.get(id);
       if (session) session.revokedAt = now();
     },
-    async listBusinesses() { return state.businesses; },
+    async listBusinesses(userId = null) {
+      return state.businesses.map((business) => {
+        const ratings = [...state.ratings.values()].filter((rating) => rating.businessId === business.id);
+        const average = ratings.length ? ratings.reduce((total, rating) => total + rating.score, 0) / ratings.length : business.rating;
+        return { ...business, rating: Number(average.toFixed(1)), ratingCount: ratings.length, myRating: ratings.find((rating) => rating.userId === userId)?.score || null };
+      });
+    },
+    async listTopBusinesses(userId = null, limit = 20) {
+      const businesses = await this.listBusinesses(userId);
+      return businesses.sort((left, right) => right.rating - left.rating || right.ratingCount - left.ratingCount || left.sortOrder - right.sortOrder).slice(0, limit);
+    },
+    async createBusiness({ name, category, detail, address = '', phone = '' }) {
+      const cleanName = name.trim();
+      const cleanCategory = category.trim();
+      const cleanDetail = detail.trim();
+      const cleanAddress = address.trim();
+      const business = {
+        id: newId(), name: cleanName, title: cleanName, category: cleanCategory, categoryId: cleanCategory.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), detail: cleanDetail, description: cleanDetail, color: '#FFB703', action: 'Ver muro', address: cleanAddress, latitude: null, longitude: null, phone: phone.trim(), hours: 'Por definir', priceRange: '$', rating: 0, ratingCount: 0, photoUrl: null, videoUrl: null, media: [], location: { address: cleanAddress, latitude: null, longitude: null }, promo: { title: 'Nuevo negocio', body: 'Completa la presentación de tu negocio.', priceText: 'Consultar' }, sortOrder: state.businesses.length + 1,
+      };
+      state.businesses.unshift(business);
+      return business;
+    },
+    async rateBusiness({ businessId, userId, score }) {
+      if (!state.businesses.some((business) => business.id === businessId)) throw new Error('BUSINESS_NOT_FOUND');
+      const rating = { id: state.ratings.get(`${businessId}:${userId}`)?.id || newId(), businessId, userId, score, createdAt: now(), updatedAt: now() };
+      state.ratings.set(`${businessId}:${userId}`, rating);
+      return (await this.listBusinesses(userId)).find((business) => business.id === businessId);
+    },
     async listStories() { return state.stories.filter((story) => story.expiresAt > now()); },
     async listPlans() { return state.plans; },
+    async listBusinessPlans() { return state.businessPlans; },
+    async businessDashboard(userId) {
+      const businessId = state.businessOwners.get(userId);
+      const business = state.businesses.find((item) => item.id === businessId);
+      const subscription = businessId ? state.businessSubscriptions.get(businessId) : null;
+      const plan = subscription ? state.businessPlans.find((item) => item.id === subscription.planId) : null;
+      if (!business || !subscription) throw new Error('BUSINESS_NOT_ASSIGNED');
+      if (!plan || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) throw new Error('BUSINESS_PLAN_REQUIRED');
+      const content = state.businessContent.get(business.id) || defaultBusinessContent(business);
+      return { business: { ...business }, plan, contentMode: contentModeForPlan(plan, subscription.contentMode), content: { ...content, photos: [...(content.photos || [])], videos: [...(content.videos || [])], menuItems: [...(content.menuItems || [])] } };
+    },
+    async updateBusinessContent({ userId, content }) {
+      const businessId = state.businessOwners.get(userId);
+      const business = state.businesses.find((item) => item.id === businessId);
+      const subscription = businessId ? state.businessSubscriptions.get(businessId) : null;
+      const plan = subscription ? state.businessPlans.find((item) => item.id === subscription.planId) : null;
+      if (!business) throw new Error('BUSINESS_NOT_ASSIGNED');
+      if (!plan || !subscription || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) throw new Error('BUSINESS_PLAN_REQUIRED');
+      const mode = contentModeForPlan(plan, subscription.contentMode);
+      if (content.videos.length > plan.maxVideos || (mode === 'PHOTOS' && content.photos.length > plan.maxPhotos) || (mode === 'MENU' && content.menuItems.length > plan.maxMenuItems)) throw new Error('CONTENT_LIMIT_EXCEEDED');
+      business.title = content.title; business.name = content.title; business.slogan = content.slogan; business.description = content.description; business.detail = content.description; business.address = content.address; business.phone = content.phone; business.hours = content.hours; business.priceRange = content.priceRange; business.photoUrl = content.bannerUrl || business.photoUrl;
+      const normalized = { ...content, bannerLabel: content.bannerLabel || 'Presentación del negocio', bannerUrl: business.photoUrl || '', photos: content.photos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })), videos: content.videos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })), menuItems: content.menuItems.map((item, index) => ({ id: item.id || newId(), label: item.label || '', name: item.name, description: item.description || '', priceText: item.priceText || '', sortOrder: index + 1 })) };
+      business.videoUrl = normalized.videos[0]?.url || business.videoUrl || null;
+      state.businessContent.set(business.id, normalized);
+      return this.businessDashboard(userId);
+    },
     async redeemCode(userId, code) {
       const record = state.codes.get(code.toUpperCase());
-      if (!record || record.usedAt) throw new Error('INVALID_OR_USED_CODE');
+      if (!record || record.usedAt || (record.expiresAt && record.expiresAt <= now())) throw new Error('INVALID_OR_USED_CODE');
+      const plan = state.plans.find((item) => item.id === record.planId);
+      if (!plan) throw new Error('PLAN_NOT_FOUND');
       record.usedAt = now();
       record.usedBy = userId;
-      return record;
+      const startedAt = now();
+      const expiresAt = new Date(Date.now() + plan.durationHours * 60 * 60 * 1000).toISOString();
+      const activation = { id: newId(), userId, planId: plan.id, accessCode: record.code, startedAt, expiresAt, megabytesTotal: plan.megabytes, megabytesUsed: 0, status: 'ACTIVE' };
+      state.bandwidthAssignments.set(userId, activation);
+      return { ...record, activation };
     },
-    async issueCode({ planId, issuedBy }) {
+    async issueCode({ planId, issuedBy, paymentMethod, amountCents }) {
       const code = `MIC-${randomCode(8)}`;
-      const record = { code, planId, issuedBy, issuedAt: now(), usedAt: null, usedBy: null };
+      const plan = state.plans.find((item) => item.id === planId);
+      if (!plan) throw new Error('PLAN_NOT_FOUND');
+      const record = { code, planId, issuedBy, issuedAt: now(), expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(), usedAt: null, usedBy: null };
       state.codes.set(code, record);
-      return record;
+      const operation = { id: newId(), type: 'INTERNET_CODE', planId, planName: plan.name, label: 'Código de Internet vendido', detail: `${plan.name} · ${code} · ${paymentMethod} · $${(amountCents / 100).toFixed(2)}`, createdAt: record.issuedAt };
+      state.adminOperations.unshift(operation);
+      state.adminPayments.unshift({ id: newId(), operationId: operation.id, saleType: operation.type, planId, planName: plan.name, paymentMethod, amountCents, paidAt: record.issuedAt });
+      return { ...record, paymentMethod, amountCents };
+    },
+    async assignBandwidth({ userId, planId, assignedBy }) {
+      const user = state.users.get(userId);
+      const plan = state.plans.find((item) => item.id === planId);
+      if (!user || user.role !== 'USER') throw new Error('USER_NOT_FOUND_OR_NOT_ELIGIBLE');
+      if (!plan) throw new Error('PLAN_NOT_FOUND');
+      const assignment = { userId, planId, megabytesTotal: plan.megabytes, assignedBy, assignedAt: now(), status: 'ACTIVE' };
+      state.bandwidthAssignments.set(userId, assignment);
+      state.adminOperations.unshift({ id: newId(), type: 'BANDWIDTH', label: 'Ancho de banda asignado', detail: `${user.name} · ${plan.name}`, createdAt: assignment.assignedAt });
+      return assignment;
+    },
+    async sellBusinessPlan({ businessId, planId, contentMode = 'PHOTOS', soldBy, paymentMethod, amountCents }) {
+      const business = state.businesses.find((item) => item.id === businessId);
+      const plan = state.businessPlans.find((item) => item.id === planId);
+      if (!business) throw new Error('BUSINESS_NOT_FOUND');
+      if (!plan) throw new Error('BUSINESS_PLAN_NOT_FOUND');
+      const startsAt = now();
+      const subscription = { id: newId(), businessId, planId, contentMode: contentModeForPlan(plan, contentMode), soldBy, startsAt, endsAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(), status: 'ACTIVE' };
+      state.businessSubscriptions.set(businessId, subscription);
+      const operation = { id: newId(), type: 'BUSINESS_PLAN', planId, planName: plan.name, businessId, label: 'Plan de negocio vendido', detail: `${business.name} · ${plan.name} · ${paymentMethod} · $${(amountCents / 100).toFixed(2)}`, createdAt: subscription.startsAt };
+      state.adminOperations.unshift(operation);
+      state.adminPayments.unshift({ id: newId(), operationId: operation.id, saleType: operation.type, businessId, planId, planName: plan.name, paymentMethod, amountCents, paidAt: subscription.startsAt });
+      return subscription;
+    },
+    async sellAddon({ businessId, addonType, quantity, durationDays = 30, soldBy, paymentMethod, amountCents }) {
+      const business = state.businesses.find((item) => item.id === businessId);
+      if (!business) throw new Error('BUSINESS_NOT_FOUND');
+      const createdAt = now();
+      const expiresAt = addonType === 'PROMO_VIDEO' ? new Date(Date.parse(createdAt) + durationDays * 86400000).toISOString() : null;
+      const operation = { id: newId(), type: addonType, businessId, quantity, durationDays: addonType === 'PROMO_VIDEO' ? durationDays : null, expiresAt, soldBy, createdAt, status: 'ACTIVE' };
+      state.adminOperations.unshift({ ...operation, label: addonType === 'PROMO_VIDEO' ? 'Vídeos promocionales vendidos' : 'Espacios de banner vendidos', detail: `${business.name} · ${quantity}${expiresAt ? ` · ${durationDays} días` : ''} · ${paymentMethod} · $${(amountCents / 100).toFixed(2)}` });
+      state.adminPayments.unshift({ id: newId(), operationId: operation.id, saleType: addonType, businessId, paymentMethod, amountCents, paidAt: operation.createdAt });
+      return operation;
+    },
+    async adminReport(filters = {}) {
+      const range = reportRange(filters);
+      const payments = state.adminPayments.filter((payment) => { const paidAt = new Date(payment.paidAt); return paidAt >= range.start && paidAt <= range.end; });
+      const operationsById = new Map(state.adminOperations.map((operation) => [operation.id, operation]));
+      const methods = ['CASH', 'CARD', 'TRANSFER'];
+      const byPaymentMethod = methods.map((paymentMethod) => ({ paymentMethod, amountCents: payments.filter((payment) => payment.paymentMethod === paymentMethod).reduce((sum, payment) => sum + payment.amountCents, 0), salesCount: payments.filter((payment) => payment.paymentMethod === paymentMethod).length }));
+      const byDayMap = new Map();
+      for (const payment of payments) { const key = payment.paidAt.slice(0, 10); const current = byDayMap.get(key) || { date: key, codesSold: 0, businessPlansSold: 0, amountCents: 0 }; current.amountCents += payment.amountCents; if (payment.saleType === 'INTERNET_CODE') current.codesSold += 1; if (payment.saleType === 'BUSINESS_PLAN') current.businessPlansSold += 1; byDayMap.set(key, current); }
+      const sales = payments.map((payment) => ({ ...payment, amount: (payment.amountCents / 100).toFixed(2), planName: payment.planName || operationsById.get(payment.operationId)?.planName || 'Extra promocional', label: operationsById.get(payment.operationId)?.label || payment.saleType }));
+      return { range: { from: range.from, to: range.to }, summary: { salesCount: payments.length, totalCents: payments.reduce((sum, payment) => sum + payment.amountCents, 0), codesSold: payments.filter((payment) => payment.saleType === 'INTERNET_CODE').length, businessPlansSold: payments.filter((payment) => payment.saleType === 'BUSINESS_PLAN').length }, byPaymentMethod, byDay: [...byDayMap.values()].sort((left, right) => left.date.localeCompare(right.date)), sales: sales.slice(0, 100) };
+    },
+    async adminDashboard() {
+      const users = [...state.users.values()].filter((user) => user.role === 'USER');
+      const assigned = state.bandwidthAssignments;
+      const currentConnections = [...state.sessions.values()].filter((session) => !session.revokedAt && users.some((user) => user.id === session.userId)).length;
+      const businessPlanNames = new Map(state.businessPlans.map((plan) => [plan.id, plan.name]));
+      const hasActiveBusinessPlan = (business) => { const subscription = state.businessSubscriptions.get(business.id); return Boolean(subscription && subscription.status === 'ACTIVE' && (!subscription.endsAt || subscription.endsAt > now())); };
+      const paidBusinesses = state.businesses.filter(hasActiveBusinessPlan).length;
+      const activity = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Hoy'].map((label, index) => ({ label, entered: 8 + index * 3, exited: 3 + index * 2 }));
+      const salesAnalytics = buildSalesAnalytics(state.adminOperations, state.plans, state.businessPlans);
+      const todayKey = new Date().toISOString().slice(0, 10);
+      return {
+        metrics: { totalUsers: users.length, currentConnections, enteredToday: activity.at(-1).entered, exitedToday: activity.at(-1).exited, totalBusinesses: state.businesses.length, paidBusinesses, businessDebtors: Math.max(state.businesses.length - paidBusinesses, 0), businesses: state.businesses.length, operationsToday: state.adminOperations.filter((operation) => operation.createdAt.slice(0, 10) === todayKey).length },
+        activity,
+        users: users.map((user) => { const activation = assigned.get(user.id); const active = Boolean(activation && (!activation.expiresAt || activation.expiresAt > now())); return { id: user.id, name: user.name, email: user.email, status: active ? 'Con conexión activa' : 'Sin conexión activa', planId: active ? activation.planId : null, megabytesTotal: active ? activation.megabytesTotal || 0 : 0 }; }),
+        businesses: state.businesses.slice(0, 80).map((business) => { const subscription = state.businessSubscriptions.get(business.id); const paid = hasActiveBusinessPlan(business); return { id: business.id, name: business.name, category: business.category, status: paid ? 'Pagado' : 'Pendiente', planId: paid ? subscription.planId : null, planName: paid ? businessPlanNames.get(subscription.planId) : null, contentMode: paid ? subscription.contentMode || 'PHOTOS' : null, endsAt: subscription?.endsAt || null }; }),
+        internetPlans: state.plans,
+        businessPlans: state.businessPlans,
+        salesAnalytics,
+        operations: state.adminOperations.slice(0, 12).map((operation) => ({ ...operation, status: operationStatus(operation) })),
+      };
     },
     async listMessages(userId) { return state.messages.filter((message) => message.senderId === userId || message.recipientId === userId); },
     async createMessage({ senderId, recipientId, body }) {
@@ -93,6 +338,27 @@ export const createMemoryStore = async () => {
     },
     async summary() { return { activeSessions: [...state.sessions.values()].filter((session) => !session.revokedAt).length, users: state.users.size, businesses: state.businesses.length, issuedCodes: state.codes.size }; },
   };
+
+  for (const user of allSeedUsers()) {
+    if (!await store.findUserByEmail(user.email)) await store.createUser(user);
+  }
+  for (const [index, demoUser] of businessPlanDemoUsers.entries()) {
+    const user = await store.findUserByEmail(demoUser.email);
+    const business = state.businesses[index];
+    if (user && business) { state.businessOwners.set(user.id, business.id); state.businessContent.set(business.id, defaultBusinessContent(business)); }
+  }
+  for (const rating of createSeedRatings(state.businesses)) {
+    const user = await store.findUserByEmail(rating.userEmail);
+    state.ratings.set(`${rating.businessId}:${user.id}`, { id: newId(), businessId: rating.businessId, userId: user.id, score: rating.score, createdAt: now(), updatedAt: now() });
+  }
+  seedPaidBusinessSubscriptions(state);
+  state.adminOperations.push(...createSeedAdminOperations(state.businesses, state.plans, state.businessPlans));
+  state.adminPayments.push(...createSeedAdminPayments(state.adminOperations, state.plans, state.businessPlans));
+  // Mantiene disponible una cuenta de acceso fácil de recordar en desarrollo.
+  if (!await store.findUserByEmail(seedCredentials.superadmin.email)) {
+    await store.createUser({ ...seedCredentials.superadmin, role: 'SUPERADMIN' });
+  }
+  return store;
 };
 
-const publicUser = ({ id, name, email, role, acceptedLegalAt, createdAt }) => ({ id, name, email, role, acceptedLegalAt, createdAt });
+const publicUser = ({ id, name, email, role, businessId, acceptedLegalAt, createdAt }) => ({ id, name, email, role, ...(businessId ? { businessId } : {}), acceptedLegalAt, createdAt });

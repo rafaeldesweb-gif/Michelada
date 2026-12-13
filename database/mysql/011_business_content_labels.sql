@@ -1,0 +1,6 @@
+ALTER TABLE businesses
+  MODIFY COLUMN slogan VARCHAR(120) NULL,
+  ADD COLUMN IF NOT EXISTS banner_label VARCHAR(80) NULL AFTER slogan;
+
+ALTER TABLE business_content_items
+  ADD COLUMN IF NOT EXISTS label VARCHAR(80) NULL AFTER url;

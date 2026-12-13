@@ -95,10 +95,11 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   CONSTRAINT fk_payments_plan FOREIGN KEY (plan_id) REFERENCES internet_plans(id)
 ) ENGINE=InnoDB;
 
-INSERT IGNORE INTO internet_plans (id, name, price_usd_cents, duration_hours, sort_order) VALUES
-  ('day', 'Pase del día', 100, 24, 1),
-  ('weekend', 'Fin de semana', 250, 72, 2),
-  ('month', 'Mes completo', 800, 720, 3);
+INSERT IGNORE INTO internet_plans (id, name, price_usd_cents, duration_hours, megabytes, sort_order) VALUES
+  ('day', 'Pase del día', 100, 24, 1024, 1),
+  ('weekend', 'Fin de semana', 250, 72, 3072, 2),
+  ('weekly', 'Semanal', 500, 168, 10240, 3),
+  ('month', 'Mes completo', 1500, 720, 40960, 4);
 
 INSERT IGNORE INTO businesses (id, name, category, detail, color, action, sort_order) VALUES
   ('business-estero', 'Hostería El Estero', 'Hospedaje', 'Habitaciones y desayuno', '#FF5E3A', 'Ver muro', 1),

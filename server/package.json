@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "node --watch src/server.mjs",
     "start": "node src/server.mjs",
+    "db:seed": "node src/seed.mjs",
     "test": "node --test",
     "check": "node --check src/server.mjs && node --check src/store.mjs && node --check src/security.mjs"
   },

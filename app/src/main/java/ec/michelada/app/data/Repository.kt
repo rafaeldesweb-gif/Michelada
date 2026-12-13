@@ -49,6 +49,6 @@ class MicheladaRepository(
     }
 }
 
-private fun ApiBusiness.toEntity(timestamp: Long) = BusinessEntity(id, name, category, detail, color, action, timestamp)
+private fun ApiBusiness.toEntity(timestamp: Long) = BusinessEntity(id, name, category, detail, color, action, title, description, address, rating, photoUrl, videoUrl, timestamp)
 private fun ApiStory.toEntity(timestamp: Long) = StoryEntity(id, businessId, name, text, expiresAt, timestamp)
 private fun ApiPlan.toEntity(timestamp: Long) = PlanEntity(id, name, priceUsdCents, durationHours, megabytes, timestamp)

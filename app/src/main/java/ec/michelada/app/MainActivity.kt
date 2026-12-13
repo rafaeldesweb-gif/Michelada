@@ -83,6 +83,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import ec.michelada.app.data.MicheladaRepository
+import ec.michelada.app.data.BusinessEntity
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -115,9 +117,9 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 }
 
 private enum class UserRole(val label: String, val description: String) {
-    USER("Usuario", "Explora, conversa y activa internet"),
+    USER("Visitante", "Explora, conversa y activa internet"),
     BUSINESS("Negocio", "Edita tu muro y recibe pedidos"),
-    ADMIN("Administrador", "Emite códigos desde la oficina"),
+    ADMIN("Administrador", "Vende planes, crea códigos y asigna ancho de banda"),
     SUPERADMIN("Superadmin", "Control total de la red local"),
 }
 
@@ -136,6 +138,13 @@ private data class LocalBusiness(
     val detail: String,
     val color: Color,
     val action: String,
+    val id: String = "",
+    val title: String = name,
+    val description: String = detail,
+    val address: String = "",
+    val rating: Double? = null,
+    val photoUrl: String? = null,
+    val videoUrl: String? = null,
 )
 
 private val businesses = listOf(
@@ -145,8 +154,6 @@ private val businesses = listOf(
     LocalBusiness("Río Bonito Tours", "Turismo", "Paseos y reservas", Gold, "Reservar"),
 )
 
-private val categories = listOf("Todo", "Hospedaje", "Comidas", "Compras", "Turismo", "Servicios")
-
 @Composable
 private fun MicheladaApp(repository: MicheladaRepository) {
     var hasEntered by rememberSaveable { mutableStateOf(false) }
@@ -154,6 +161,7 @@ private fun MicheladaApp(repository: MicheladaRepository) {
     var role by rememberSaveable { mutableStateOf(UserRole.USER) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val syncedBusinesses by repository.businesses.collectAsStateWithLifecycle()
 
     if (!hasEntered) {
         WelcomeScreen(repository = repository, onEnter = { demoRole ->
@@ -192,7 +200,7 @@ private fun MicheladaApp(repository: MicheladaRepository) {
             color = Sand,
         ) {
             when (selectedTab) {
-                MainTab.HOME -> HomeScreen(role, onAction = { message ->
+                MainTab.HOME -> HomeScreen(role, syncedBusinesses.map { it.toLocalBusiness() }, onAction = { message ->
                     scope.launch { snackbarHostState.showSnackbar(message) }
                 })
                 MainTab.STORIES -> StoriesScreen()
@@ -342,8 +350,10 @@ private fun WelcomeScreen(repository: MicheladaRepository, onEnter: (String?) ->
 }
 
 @Composable
-private fun HomeScreen(role: UserRole, onAction: (String) -> Unit) {
+private fun HomeScreen(role: UserRole, syncedBusinesses: List<LocalBusiness>, onAction: (String) -> Unit) {
     var selectedCategory by rememberSaveable { mutableStateOf("Todo") }
+    val visibleBusinesses = if (syncedBusinesses.isEmpty()) businesses else syncedBusinesses
+    val availableCategories = listOf("Todo") + visibleBusinesses.map { it.category }.distinct()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
@@ -373,7 +383,7 @@ private fun HomeScreen(role: UserRole, onAction: (String) -> Unit) {
             Text("Descubre lo que pasa hoy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                categories.forEach { category ->
+                availableCategories.forEach { category ->
                     AssistChip(
                         onClick = { selectedCategory = category },
                         label = { Text(category) },
@@ -390,7 +400,7 @@ private fun HomeScreen(role: UserRole, onAction: (String) -> Unit) {
                 }
             }
         }
-        items(businesses.filter { selectedCategory == "Todo" || it.category == selectedCategory || (selectedCategory == "Comidas" && it.category == "Almuerzos") }) { business ->
+        items(visibleBusinesses.filter { selectedCategory == "Todo" || it.category == selectedCategory || (selectedCategory == "Comidas" && it.category == "Almuerzos") }) { business ->
             BusinessCard(business, onAction)
         }
         item { RoleBanner(role, onAction) }
@@ -497,9 +507,11 @@ private fun BusinessCard(business: LocalBusiness, onAction: (String) -> Unit) {
             }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(business.name, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(business.title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text(business.category, color = business.color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text(business.detail, color = InkMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(business.description, color = InkMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (business.address.isNotBlank()) Text("⌖ ${business.address}", color = InkMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                business.rating?.let { Text("★ ${"%.1f".format(it)}", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
             IconButton(onClick = { onAction("Abriendo ${business.name}") }) {
                 Icon(Icons.Outlined.ChevronRight, "Abrir ${business.name}", tint = Ink)
@@ -507,6 +519,21 @@ private fun BusinessCard(business: LocalBusiness, onAction: (String) -> Unit) {
         }
     }
 }
+
+private fun BusinessEntity.toLocalBusiness() = LocalBusiness(
+    id = id,
+    name = name,
+    category = category,
+    detail = detail,
+    color = runCatching { Color(android.graphics.Color.parseColor(color)) }.getOrDefault(Coral),
+    action = action,
+    title = title ?: name,
+    description = description ?: detail,
+    address = address.orEmpty(),
+    rating = rating,
+    photoUrl = photoUrl,
+    videoUrl = videoUrl,
+)
 
 @Composable
 private fun RoleBanner(role: UserRole, onAction: (String) -> Unit) {
@@ -606,8 +633,13 @@ private fun InternetScreen(onAction: (String) -> Unit) {
             }
         }
         item { Text("Elige tu plan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-        items(listOf("Pase del día" to "$1,00", "Fin de semana" to "$2,50", "Mes completo" to "$8,00")) { plan ->
-            PlanCard(plan.first, plan.second, onAction)
+        items(listOf(
+            Triple("Pase del día", "$1,00", "1 Giga"),
+            Triple("Fin de semana", "$2,50", "3 Gigas"),
+            Triple("Semanal", "$5,00", "10 Gigas"),
+            Triple("Mes completo", "$15,00", "40 Gigas"),
+        )) { plan ->
+            PlanCard(plan.first, plan.second, plan.third, onAction)
         }
         item {
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = WhiteGlass)) {
@@ -638,7 +670,7 @@ private fun InternetScreen(onAction: (String) -> Unit) {
 }
 
 @Composable
-private fun PlanCard(name: String, price: String, onAction: (String) -> Unit) {
+private fun PlanCard(name: String, price: String, data: String, onAction: (String) -> Unit) {
     Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = WhiteGlass)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(Gold.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
@@ -648,6 +680,7 @@ private fun PlanCard(name: String, price: String, onAction: (String) -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(name, fontWeight = FontWeight.Bold)
                 Text("Conexión prioritaria en red local", color = InkMuted, fontSize = 12.sp)
+                Text(data, color = Turquoise, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(price, color = Coral, fontSize = 18.sp, fontWeight = FontWeight.Black)
@@ -788,7 +821,7 @@ private fun SuperadminRolePanel() {
         title = "Centro de mando",
         color = Coral,
         rows = listOf(
-            "Sesiones activas" to "24 usuarios · 6 negocios",
+            "Sesiones activas" to "24 visitantes · 6 negocios",
             "Tráfico local" to "68% de capacidad",
             "Sincronización" to "Room · Supabase · PC local",
         ),

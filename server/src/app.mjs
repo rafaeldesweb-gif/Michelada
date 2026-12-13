@@ -2,6 +2,9 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import path from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { config } from './config.mjs';
@@ -16,18 +19,38 @@ const registerSchema = z.object({
 
 const loginSchema = z.object({ email: z.string().trim().email(), password: z.string().min(1), deviceId: z.string().trim().min(3).max(160).optional() });
 const messageSchema = z.object({ recipientId: z.string().min(1), body: z.string().trim().min(1).max(2000) });
+const ratingSchema = z.object({ score: z.number().int().min(1).max(5) });
 const redeemSchema = z.object({ code: z.string().trim().min(4).max(32) });
-const issueCodeSchema = z.object({ planId: z.string().min(1) });
+const paymentMethodSchema = z.enum(['CASH', 'CARD', 'TRANSFER']);
+const issueCodeSchema = z.object({ planId: z.string().min(1), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
 const paypalOrderSchema = z.object({ planId: z.string().min(1), merchantId: z.string().trim().min(1).max(80).optional(), returnUrl: z.string().url(), cancelUrl: z.string().url() });
 const paypalCaptureSchema = z.object({ orderId: z.string().min(1).max(120) });
 const suspendSchema = z.object({ userId: z.string().min(1).max(80) });
-const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', 'SUPERADMIN']) });
+const bandwidthSchema = z.object({ userId: z.string().min(1).max(80), planId: z.string().min(1).max(40) });
+const createBusinessSchema = z.object({ name: z.string().trim().min(2).max(120), category: z.string().trim().min(2).max(60), detail: z.string().trim().min(2).max(180), address: z.string().trim().max(240).optional().or(z.literal('')), phone: z.string().trim().max(40).optional().or(z.literal('')) });
+const businessSaleSchema = z.object({ businessId: z.string().min(1).max(80), planId: z.string().min(1).max(40), contentMode: z.enum(['PHOTOS', 'MENU']).optional(), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
+const addonSaleSchema = z.object({ businessId: z.string().min(1).max(80), addonType: z.enum(['PROMO_VIDEO', 'BANNER']), quantity: z.number().int().min(1).max(50), durationDays: z.number().int().min(1).max(3650).default(30), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
+const adminReportQuerySchema = z.object({ period: z.enum(['TODAY', 'WEEK', 'RANGE']).default('TODAY'), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
+const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', 'SUPERADMIN']), planId: z.enum(['basico', 'impulso', 'bisness', 'vip', 'elite']).optional() });
+const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
+const businessMenuItemSchema = z.object({ label: z.string().trim().max(80).optional().or(z.literal('')), name: z.string().trim().max(120), description: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
+const businessContentSchema = z.object({ title: z.string().trim().min(2).max(160), bannerLabel: z.string().trim().max(80).optional().or(z.literal('')), slogan: z.string().trim().max(120), description: z.string().trim().max(500), address: z.string().trim().max(240), phone: z.string().trim().max(40), hours: z.string().trim().max(100), priceRange: z.string().trim().max(10), bannerUrl: z.string().trim().max(500).optional().or(z.literal('')), photos: z.array(businessContentItemSchema).max(50).default([]), videos: z.array(businessContentItemSchema).max(10).default([]), menuItems: z.array(businessMenuItemSchema).max(50).default([]) });
 
 export const createApp = ({ store, paypal = null, router = null }) => {
   const app = express();
   const demoDirectory = fileURLToPath(new URL('../../demo', import.meta.url));
+  const uploadDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '../uploads');
+  mkdirSync(uploadDirectory, { recursive: true });
   app.disable('x-powered-by');
-  app.use(helmet());
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        'img-src': ["'self'", 'data:', 'https://images.unsplash.com'],
+        'media-src': ["'self'", 'https://storage.googleapis.com'],
+      },
+    },
+  }));
+  app.use('/uploads', express.static(uploadDirectory, { maxAge: '1h' }));
   app.use(cors({ origin: config.appOrigin, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(demoDirectory, { index: 'index.html' }));
@@ -56,6 +79,15 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     return next();
   };
 
+  const optionalUserId = async (req) => {
+    const header = req.get('authorization') || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    const sessionId = readAccessToken(token, config.sessionSecret);
+    if (!sessionId) return null;
+    const session = await store.getSession(sessionId);
+    return session?.userId || null;
+  };
+
   const requireRole = (...roles) => (req, res, next) => {
     if (!roles.includes(req.auth.user.role)) return sendError(res, 403, 'FORBIDDEN', 'No tienes permisos para esta acción');
     return next();
@@ -67,8 +99,14 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     if (!config.demoAccessEnabled || store.mode !== 'memory') return sendError(res, 404, 'DEMO_ACCESS_DISABLED', 'El acceso de demostración está desactivado');
     const parsed = demoAccessSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_DEMO_ROLE', 'Rol de demostración inválido');
-    const { user, session } = await store.createDemoAccess(parsed.data.role);
-    return res.json({ token: createAccessToken(session.id, config.sessionSecret), user, demo: true });
+    if (parsed.data.role === 'BUSINESS' && !parsed.data.planId) return sendError(res, 400, 'DEMO_PLAN_REQUIRED', 'Selecciona un plan para el perfil de negocio');
+    try {
+      const { user, session, planId } = await store.createDemoAccess(parsed.data.role, parsed.data.planId);
+      return res.json({ token: createAccessToken(session.id, config.sessionSecret), user, demo: true, planId });
+    } catch (error) {
+      if (error.message === 'DEMO_BUSINESS_PLAN_NOT_FOUND') return sendError(res, 400, error.message, 'El plan de demostración no existe');
+      throw error;
+    }
   });
 
   app.post('/api/auth/register', authRateLimit, async (req, res) => {
@@ -99,15 +137,63 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   });
 
   app.get('/api/auth/me', authenticate, async (req, res) => res.json({ user: publicUser(req.auth.user), session: { id: req.auth.session.id, lastSeenAt: req.auth.session.lastSeenAt } }));
-  app.get('/api/feed', async (_req, res) => res.json({ businesses: await store.listBusinesses(), stories: await store.listStories(), plans: await store.listPlans() }));
-  app.get('/api/businesses', async (_req, res) => res.json({ businesses: await store.listBusinesses() }));
+  app.get('/api/feed', async (req, res) => {
+    const userId = await optionalUserId(req);
+    return res.json({ businesses: await store.listBusinesses(userId), topBusinesses: await store.listTopBusinesses(userId, 20), stories: await store.listStories(), plans: await store.listPlans(), businessPlans: await store.listBusinessPlans() });
+  });
+  app.get('/api/businesses', async (req, res) => {
+    const userId = await optionalUserId(req);
+    return res.json({ businesses: await store.listBusinesses(userId) });
+  });
+  app.post('/api/businesses/:businessId/ratings', authenticate, async (req, res) => {
+    const parsed = ratingSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_RATING', 'La puntuación debe estar entre 1 y 5 estrellas');
+    try {
+      const business = await store.rateBusiness({ businessId: req.params.businessId, userId: req.auth.user.id, score: parsed.data.score });
+      return res.status(200).json({ business });
+    } catch (error) {
+      if (error.message === 'BUSINESS_NOT_FOUND') return sendError(res, 404, error.message, 'El negocio no existe');
+      return sendError(res, 500, 'RATING_FAILED', 'No se pudo guardar la puntuación');
+    }
+  });
   app.get('/api/stories', async (_req, res) => res.json({ stories: await store.listStories() }));
   app.get('/api/internet/plans', async (_req, res) => res.json({ plans: await store.listPlans(), currency: 'USD' }));
+  app.get('/api/business/plans', async (_req, res) => res.json({ plans: await store.listBusinessPlans(), currency: 'USD', pricing: 'Por definir' }));
+  app.get('/api/business/dashboard', authenticate, requireRole('BUSINESS'), async (req, res) => {
+    try { return res.json(await store.businessDashboard(req.auth.user.id)); }
+    catch (error) { if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Este perfil todavía no tiene un negocio asignado'); throw error; }
+  });
+  app.post('/api/business/media/upload', authenticate, requireRole('BUSINESS'), express.raw({ type: '*/*', limit: '50mb' }), async (req, res) => {
+    const mimeTypes = { 'image/jpeg': ['jpg', 'IMAGE'], 'image/png': ['png', 'IMAGE'], 'image/webp': ['webp', 'IMAGE'], 'image/gif': ['gif', 'IMAGE'], 'video/mp4': ['mp4', 'VIDEO'], 'video/webm': ['webm', 'VIDEO'], 'video/ogg': ['ogv', 'VIDEO'], 'video/quicktime': ['mov', 'VIDEO'] };
+    const [extension, mediaKind] = mimeTypes[req.get('content-type')?.split(';')[0].trim()] || [];
+    if (!extension) return sendError(res, 400, 'INVALID_MEDIA_TYPE', 'Solo puedes subir imágenes JPG, PNG, WEBP o vídeos MP4, WEBM, OGG o MOV');
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'EMPTY_MEDIA', 'Selecciona un archivo para subir');
+    try {
+      await store.businessDashboard(req.auth.user.id);
+      const filename = `business-${randomUUID()}.${extension}`;
+      await writeFile(path.join(uploadDirectory, filename), req.body, { flag: 'wx' });
+      return res.status(201).json({ url: `/uploads/${filename}`, mimeType: req.get('content-type')?.split(';')[0].trim(), mediaKind, bytes: req.body.length });
+    } catch (error) {
+      if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Este perfil todavía no tiene un negocio asignado');
+      return sendError(res, 500, 'MEDIA_UPLOAD_FAILED', 'No se pudo guardar el archivo');
+    }
+  });
+  app.put('/api/business/dashboard', authenticate, requireRole('BUSINESS'), async (req, res) => {
+    const parsed = businessContentSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_BUSINESS_CONTENT', 'Revisa los textos y los elementos de la ficha');
+    try { return res.json(await store.updateBusinessContent({ userId: req.auth.user.id, content: parsed.data })); }
+    catch (error) {
+      if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Este perfil todavía no tiene un negocio asignado');
+      if (error.message === 'BUSINESS_PLAN_REQUIRED') return sendError(res, 400, error.message, 'El negocio necesita un plan activo');
+      if (error.message === 'CONTENT_LIMIT_EXCEEDED') return sendError(res, 400, error.message, 'El contenido supera los límites del plan asignado');
+      throw error;
+    }
+  });
 
   app.post('/api/internet/redeem', authenticate, async (req, res) => {
     const parsed = redeemSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_CODE', 'Escribe un código válido');
-    try { return res.json({ activation: await store.redeemCode(req.auth.user.id, parsed.data.code) }); }
+    try { const redemption = await store.redeemCode(req.auth.user.id, parsed.data.code); return res.json({ activation: redemption.activation, code: redemption.code, planId: redemption.planId }); }
     catch { return sendError(res, 400, 'INVALID_OR_USED_CODE', 'El código no existe o ya fue utilizado'); }
   });
 
@@ -152,8 +238,37 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   app.get('/api/admin/summary', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.summary()));
   app.post('/api/admin/codes', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
     const parsed = issueCodeSchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, 'INVALID_PLAN', 'Selecciona un plan');
+    if (!parsed.success) return sendError(res, 400, 'INVALID_OFFICE_SALE', 'Selecciona el plan, la forma de pago y el importe');
     return res.status(201).json({ code: await store.issueCode({ ...parsed.data, issuedBy: req.auth.user.id }) });
+  });
+  app.get('/api/admin/dashboard', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.adminDashboard()));
+  app.post('/api/admin/businesses', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = createBusinessSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_BUSINESS', 'Completa el nombre, la categoría y la actividad del negocio');
+    return res.status(201).json({ business: await store.createBusiness({ ...parsed.data, createdBy: req.auth.user.id }) });
+  });
+  app.get('/api/admin/report', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = adminReportQuerySchema.safeParse(req.query);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_REPORT_RANGE', 'El rango de fechas no es válido');
+    return res.json(await store.adminReport(parsed.data));
+  });
+  app.post('/api/admin/bandwidth', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = bandwidthSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_BANDWIDTH_ASSIGNMENT', 'Selecciona un visitante y un plan de Internet');
+    try { return res.status(201).json({ assignment: await store.assignBandwidth({ ...parsed.data, assignedBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'USER_NOT_FOUND_OR_NOT_ELIGIBLE') return sendError(res, 400, error.message, 'Solo puedes asignar ancho de banda a visitantes, no a negocios'); if (error.message === 'PLAN_NOT_FOUND') return sendError(res, 404, error.message, 'El plan de Internet no existe'); throw error; }
+  });
+  app.post('/api/admin/business-plans/sell', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = businessSaleSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_OFFICE_SALE', 'Selecciona el negocio, el plan, la forma de pago y el importe');
+    try { return res.status(201).json({ subscription: await store.sellBusinessPlan({ ...parsed.data, soldBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'BUSINESS_NOT_FOUND') return sendError(res, 404, error.message, 'El negocio no existe'); if (error.message === 'BUSINESS_PLAN_NOT_FOUND') return sendError(res, 404, error.message, 'El plan de negocio no existe'); throw error; }
+  });
+  app.post('/api/admin/addons/sell', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = addonSaleSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_OFFICE_SALE', 'Selecciona el negocio, el producto, la forma de pago y el importe');
+    try { return res.status(201).json({ operation: await store.sellAddon({ ...parsed.data, soldBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'BUSINESS_NOT_FOUND') return sendError(res, 404, error.message, 'El negocio no existe'); throw error; }
   });
 
   app.get('/api/admin/router/status', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => {
@@ -169,7 +284,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   app.post('/api/admin/router/suspend', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
     if (!router) return sendError(res, 503, 'ROUTER_NOT_CONFIGURED', 'El router local todavía no está configurado');
     const parsed = suspendSchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, 'INVALID_USER', 'Usuario inválido');
+    if (!parsed.success) return sendError(res, 400, 'INVALID_USER', 'Visitante inválido');
     try { return res.json({ result: await router.suspend(parsed.data.userId) }); } catch (error) { console.error('[router suspend]', error.message); return sendError(res, 502, 'ROUTER_UNAVAILABLE', 'El router no está disponible'); }
   });
 

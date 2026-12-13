@@ -2,6 +2,7 @@
 /build/
 /app/build/
 server/node_modules/
+server/uploads/
 .tooling/
 .android-sdk/
 local.properties
