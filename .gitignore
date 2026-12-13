@@ -1,0 +1,14 @@
+.gradle/
+/build/
+/app/build/
+server/node_modules/
+.tooling/
+.android-sdk/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+keystore.properties
+secrets.properties

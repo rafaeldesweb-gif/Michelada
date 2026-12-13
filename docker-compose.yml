@@ -1,0 +1,43 @@
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: michelada
+      MYSQL_USER: michelada
+      MYSQL_PASSWORD: ${MICHELADA_DB_PASSWORD:?Define MICHELADA_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MICHELADA_DB_ROOT_PASSWORD:?Define MICHELADA_DB_ROOT_PASSWORD}
+    volumes:
+      - michelada_mysql:/var/lib/mysql
+      - ./database/mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: ./server
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      APP_ORIGIN: ${MICHELADA_APP_ORIGIN:-http://localhost:8080}
+      SESSION_SECRET: ${MICHELADA_SESSION_SECRET:?Define MICHELADA_SESSION_SECRET}
+      MYSQL_URL: mysql://michelada:${MICHELADA_DB_PASSWORD}@db:3306/michelada
+      PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
+      PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
+      PAYPAL_BASE_URL: ${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}
+      PAYPAL_WEBHOOK_ID: ${PAYPAL_WEBHOOK_ID:-}
+      ROUTER_API_BASE_URL: ${ROUTER_API_BASE_URL:-}
+      ROUTER_API_TOKEN: ${ROUTER_API_TOKEN:-}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+    ports:
+      - "${MICHELADA_API_PORT:-8080}:8080"
+
+volumes:
+  michelada_mysql:
