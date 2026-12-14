@@ -19,6 +19,10 @@ La interfaz puede entrar en modo local sin servidor. Si la API está disponible,
 
 ## API local
 
+La mensajería web conecta a todos los usuarios registrados de la red —visitantes, negocios, Administración y Superadmin— mediante texto, imágenes y notas de voz. La bandeja muestra las conversaciones iniciadas; al enfocar la búsqueda se muestran primero todos los negocios registrados, conectados o no, en orden alfabético. Al escribir, la búsqueda incluye también visitantes por nombre de usuario. Cada cuenta recibe al registrarse un código QR de contacto personal que se muestra en su perfil. Los mensajes quedan almacenados para que el destinatario los vea al volver a conectarse, y los chats iniciados se conservan aunque el usuario cierre sesión hasta que los elimine. Para visitantes y negocios, los perfiles administrativos se muestran como `Administración de Michelada`; Administración ve los nombres reales de sus interlocutores y puede abrir los hilos recibidos de cada usuario. Las llamadas de audio y vídeo solo se habilitan cuando el plan activo incluye la relación correspondiente: entre negocios con `allowsBusinessCalls`, o entre un negocio y un visitante con `allowsUserCalls`. Las solicitudes de llamada quedan registradas en el hilo para coordinar la comunicación; la llamada bidireccional de voz o vídeo requiere añadir señalización WebRTC antes de producción.
+
+La bandeja de mensajes marca los mensajes recibidos sin leer con color de alerta y contador; abrir el hilo los marca como leídos.
+
 ## Ver la demostración
 
 Desde la raíz del proyecto:
@@ -34,6 +38,8 @@ El panel `Acceso de demostración` permite entrar con un botón como Visitante, 
 En el Centro de operaciones, Superadmin puede abrir la sección `Configuración comercial` para editar planes de Internet, planes de suscripción y promociones. Las fichas son desplegables y muestran solo el nombre visible del plan, sin repetir su identificador técnico. La flecha apunta hacia abajo cuando están cerradas y hacia arriba al abrirse junto con los campos de edición.
 
 El mismo Centro incluye `Tráfico y consumo de Internet`, con gráficas lineales para ancho asignado, consumo actual, promedios y picos en tramos de 7, 14 o 30 días, además de una tabla por usuario conectado con acceso a Internet. Con MySQL, los datos se calculan desde `network_traffic`; la demo local muestra lecturas representativas de las asignaciones activas.
+
+El Centro de operaciones también ofrece a Superadmin `Categorías del catálogo`: permite crear, renombrar y eliminar categorías funcionales, que pasan a ser los filtros de la revista y del directorio. No se puede eliminar una categoría que tenga negocios o productos asignados. Los negocios seleccionan la categoría de cada foto del catálogo y de cada producto del menú; en MySQL esa relación se guarda con la migración `022_business_item_categories.sql`.
 
 También incluye `Manejo y programación del router`, donde Administración puede habilitar o pausar la antena, definir su SSID, modo, canal, días, horario y zona horaria. La programación se guarda en el servidor (`router_settings` en MySQL, migración `018_router_settings.sql`); la comprobación física solo funciona al configurar el conector seguro del router.
 

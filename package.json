@@ -5,6 +5,7 @@
     "dev": "npm --prefix server run dev",
     "start": "npm --prefix server start",
     "db:seed": "npm --prefix server run db:seed",
+    "db:seeds2": "npm --prefix server run db:seeds2",
     "test": "npm --prefix server test",
     "check": "npm --prefix server run check"
   }

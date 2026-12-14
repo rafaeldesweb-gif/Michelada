@@ -29,7 +29,136 @@ test('demo access creates a direct role session outside production', async () =>
   const data = await response.json();
   assert.equal(data.demo, true);
   assert.equal(data.user.role, 'SUPERADMIN');
+  assert.match(data.user.avatarUrl, /^https:\/\/images\.unsplash\.com\//);
   assert.ok(data.token);
+}));
+
+test('superadmin manages catalog categories and the feed uses them as filters', async () => withServer(async (base) => {
+  const jsonHeaders = { 'content-type': 'application/json' };
+  const superadmin = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'SUPERADMIN' }) }).then((response) => response.json());
+  const visitor = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'USER' }) }).then((response) => response.json());
+  const superadminHeaders = { authorization: `Bearer ${superadmin.token}`, ...jsonHeaders };
+  const visitorHeaders = { authorization: `Bearer ${visitor.token}`, ...jsonHeaders };
+  const initialFeed = await fetch(`${base}/api/feed`).then((response) => response.json());
+  assert.ok(initialFeed.categories.some((category) => category.name === 'Desayunos'));
+  const forbidden = await fetch(`${base}/api/admin/categories`, { headers: visitorHeaders });
+  assert.equal(forbidden.status, 403);
+  const created = await fetch(`${base}/api/admin/categories`, { method: 'POST', headers: superadminHeaders, body: JSON.stringify({ name: 'Artesanía local' }) }).then((response) => response.json());
+  assert.equal(created.category.name, 'Artesanía local');
+  const renamed = await fetch(`${base}/api/admin/categories/${created.category.id}`, { method: 'PUT', headers: superadminHeaders, body: JSON.stringify({ name: 'Artesanía y oficios' }) }).then((response) => response.json());
+  assert.equal(renamed.category.name, 'Artesanía y oficios');
+  const updatedFeed = await fetch(`${base}/api/feed`).then((response) => response.json());
+  assert.ok(updatedFeed.categories.some((category) => category.id === created.category.id && category.name === 'Artesanía y oficios'));
+  const deleted = await fetch(`${base}/api/admin/categories/${created.category.id}`, { method: 'DELETE', headers: superadminHeaders });
+  assert.equal(deleted.status, 204);
+  const afterDelete = await fetch(`${base}/api/feed`).then((response) => response.json());
+  assert.equal(afterDelete.categories.some((category) => category.id === created.category.id), false);
+}));
+
+test('messages connect all roles and administration receives visitor messages', async () => withServer(async (base) => {
+  const jsonHeaders = { 'content-type': 'application/json' };
+  const userAccess = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'USER' }) }).then((response) => response.json());
+  const adminAccess = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'ADMIN' }) }).then((response) => response.json());
+  const superadminAccess = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ email: 'adarvel@michelada.local', password: 'Adarvel2026!', deviceId: 'messages-superadmin-test' }) }).then((response) => response.json());
+  const userHeaders = { authorization: `Bearer ${userAccess.token}`, ...jsonHeaders };
+  const adminHeaders = { authorization: `Bearer ${adminAccess.token}`, ...jsonHeaders };
+  const superadminHeaders = { authorization: `Bearer ${superadminAccess.token}`, ...jsonHeaders };
+  const adminContactsBeforeChat = await fetch(`${base}/api/messages/contacts`, { headers: adminHeaders }).then((response) => response.json());
+  assert.equal(adminContactsBeforeChat.contacts[0].id, superadminAccess.user.id);
+  assert.equal(adminContactsBeforeChat.contacts[0].role, 'SUPERADMIN');
+  const superadminContactsBeforeChat = await fetch(`${base}/api/messages/contacts`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.ok(superadminContactsBeforeChat.contacts.some((contact) => contact.id === adminAccess.user.id && contact.role === 'ADMIN'));
+  const adminSuperadminDelete = await fetch(`${base}/api/messages/threads/${superadminAccess.user.id}`, { method: 'DELETE', headers: adminHeaders });
+  assert.equal(adminSuperadminDelete.status, 400);
+  const superadminMessageToAdmin = await fetch(`${base}/api/messages`, { method: 'POST', headers: superadminHeaders, body: JSON.stringify({ recipientId: adminAccess.user.id, body: 'Mensaje directo de Superadmin' }) }).then((response) => response.json());
+  const adminDirectMessages = await fetch(`${base}/api/messages`, { headers: adminHeaders }).then((response) => response.json());
+  assert.ok(adminDirectMessages.messages.some((message) => message.id === superadminMessageToAdmin.message.id));
+  const userContacts = await fetch(`${base}/api/messages/contacts`, { headers: userHeaders }).then((response) => response.json());
+  assert.equal(userContacts.contacts.length, 1);
+  assert.equal(userContacts.contacts[0].role, 'ADMIN');
+  assert.equal(userContacts.contacts[0].name, 'Administración de Michelada');
+  assert.equal(userContacts.contacts.filter((contact) => ['ADMIN', 'SUPERADMIN'].includes(contact.role)).length, 1);
+  const administrationContact = userContacts.contacts[0];
+  const userAdministrationDelete = await fetch(`${base}/api/messages/threads/${administrationContact.id}`, { method: 'DELETE', headers: userHeaders });
+  assert.equal(userAdministrationDelete.status, 400);
+  const sent = await fetch(`${base}/api/messages`, { method: 'POST', headers: userHeaders, body: JSON.stringify({ recipientId: administrationContact.id, body: 'Consulta de visitante' }) }).then((response) => response.json());
+  const administrationMessages = await fetch(`${base}/api/messages`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.ok(administrationMessages.messages.some((message) => message.id === sent.message.id));
+  const adminMessages = await fetch(`${base}/api/messages`, { headers: adminHeaders }).then((response) => response.json());
+  assert.ok(adminMessages.messages.some((message) => message.id === sent.message.id));
+  const adminUnread = await fetch(`${base}/api/messages/unread`, { headers: adminHeaders }).then((response) => response.json());
+  assert.equal(adminUnread.unreadByContact[userAccess.user.id], 1);
+  const adminReply = await fetch(`${base}/api/messages`, { method: 'POST', headers: adminHeaders, body: JSON.stringify({ recipientId: userAccess.user.id, body: 'Respuesta de administración' }) }).then((response) => response.json());
+  const userMessagesAfterAdminReply = await fetch(`${base}/api/messages`, { headers: userHeaders }).then((response) => response.json());
+  assert.ok(userMessagesAfterAdminReply.messages.some((message) => message.id === adminReply.message.id));
+  const unreadAdministration = await fetch(`${base}/api/messages/unread`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.equal(unreadAdministration.unreadCount, 1);
+  assert.equal(unreadAdministration.unreadByContact[userAccess.user.id], 1);
+  const readAdministration = await fetch(`${base}/api/messages/threads/${userAccess.user.id}/read`, { method: 'POST', headers: superadminHeaders });
+  assert.equal(readAdministration.status, 204);
+  const readAdministrationCount = await fetch(`${base}/api/messages/unread`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.equal(readAdministrationCount.unreadCount, 0);
+  const adminMessageToSuperadmin = await fetch(`${base}/api/messages`, { method: 'POST', headers: adminHeaders, body: JSON.stringify({ recipientId: superadminAccess.user.id, body: 'Respuesta directa de Administración' }) }).then((response) => response.json());
+  const superadminDirectMessages = await fetch(`${base}/api/messages`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.ok(superadminDirectMessages.messages.some((message) => message.id === adminMessageToSuperadmin.message.id));
+  const superadminContacts = await fetch(`${base}/api/messages/contacts`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.equal(superadminContacts.contacts.find((contact) => contact.id === userAccess.user.id).name, 'Demo USER');
+  const basicBusiness = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'BUSINESS', planId: 'basico' }) }).then((response) => response.json());
+  const eliteBusiness = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'BUSINESS', planId: 'elite' }) }).then((response) => response.json());
+  const offlineRegistration = await fetch(`${base}/api/auth/register`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ name: 'Usuario desconectado', email: 'offline@michelada.local', password: 'Segura123!', acceptedLegal: true }) }).then((response) => response.json());
+  const onlineContacts = await fetch(`${base}/api/messages/contacts/directory`, { headers: userHeaders }).then((response) => response.json());
+  assert.ok(onlineContacts.contacts.some((contact) => contact.id === basicBusiness.user.id));
+  assert.ok(onlineContacts.contacts.some((contact) => contact.id === eliteBusiness.user.id));
+  assert.equal(onlineContacts.contacts.every((contact) => contact.role === 'BUSINESS'), true);
+  assert.deepEqual(onlineContacts.contacts.map((contact) => contact.name), [...onlineContacts.contacts.map((contact) => contact.name)].sort((left, right) => left.localeCompare(right, 'es', { sensitivity: 'base' })));
+  const searchedContacts = await fetch(`${base}/api/messages/contacts/directory?q=Usuario%20desconectado`, { headers: userHeaders }).then((response) => response.json());
+  assert.equal(searchedContacts.contacts.some((contact) => contact.id === offlineRegistration.user.id), true);
+  const offlineMessage = await fetch(`${base}/api/messages`, { method: 'POST', headers: userHeaders, body: JSON.stringify({ recipientId: offlineRegistration.user.id, body: 'Mensaje para cuando vuelvas' }) }).then((response) => response.json());
+  const offlineLogin = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ email: 'offline@michelada.local', password: 'Segura123!', deviceId: 'offline-later' }) }).then((response) => response.json());
+  const offlineMessages = await fetch(`${base}/api/messages`, { headers: { authorization: `Bearer ${offlineLogin.token}` } }).then((response) => response.json());
+  assert.ok(offlineMessages.messages.some((message) => message.id === offlineMessage.message.id));
+  await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: userHeaders });
+  const userAgain = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role: 'USER' }) }).then((response) => response.json());
+  const userAgainHeaders = { authorization: `Bearer ${userAgain.token}`, ...jsonHeaders };
+  const rememberedContacts = await fetch(`${base}/api/messages/contacts`, { headers: userAgainHeaders }).then((response) => response.json());
+  assert.ok(rememberedContacts.contacts.some((contact) => contact.id === offlineRegistration.user.id));
+  const hiddenThread = await fetch(`${base}/api/messages/threads/${offlineRegistration.user.id}`, { method: 'DELETE', headers: userAgainHeaders });
+  assert.equal(hiddenThread.status, 204);
+  const contactsAfterDelete = await fetch(`${base}/api/messages/contacts`, { headers: userAgainHeaders }).then((response) => response.json());
+  assert.equal(contactsAfterDelete.contacts.some((contact) => contact.id === offlineRegistration.user.id), false);
+  const messagesAfterDelete = await fetch(`${base}/api/messages`, { headers: userAgainHeaders }).then((response) => response.json());
+  assert.equal(messagesAfterDelete.messages.some((message) => message.id === offlineMessage.message.id), false);
+  const offlineMessagesAfterDelete = await fetch(`${base}/api/messages`, { headers: { authorization: `Bearer ${offlineLogin.token}` } }).then((response) => response.json());
+  assert.equal(offlineMessagesAfterDelete.messages.some((message) => message.id === offlineMessage.message.id), false);
+  const basicHeaders = { authorization: `Bearer ${basicBusiness.token}`, ...jsonHeaders };
+  const eliteHeaders = { authorization: `Bearer ${eliteBusiness.token}`, ...jsonHeaders };
+  const businessContactsBeforeChat = await fetch(`${base}/api/messages/contacts`, { headers: basicHeaders }).then((response) => response.json());
+  assert.equal(businessContactsBeforeChat.contacts[0].id, administrationContact.id);
+  assert.equal(businessContactsBeforeChat.contacts[0].role, 'ADMIN');
+  const businessAdministrationDelete = await fetch(`${base}/api/messages/threads/${administrationContact.id}`, { method: 'DELETE', headers: basicHeaders });
+  assert.equal(businessAdministrationDelete.status, 400);
+  const businessMessage = await fetch(`${base}/api/messages`, { method: 'POST', headers: basicHeaders, body: JSON.stringify({ recipientId: administrationContact.id, body: 'Consulta de negocio a Administración' }) }).then((response) => response.json());
+  const adminMessagesWithBusiness = await fetch(`${base}/api/messages`, { headers: adminHeaders }).then((response) => response.json());
+  assert.ok(adminMessagesWithBusiness.messages.some((message) => message.id === businessMessage.message.id));
+  const superadminMessagesWithBusiness = await fetch(`${base}/api/messages`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.ok(superadminMessagesWithBusiness.messages.some((message) => message.id === businessMessage.message.id));
+  const superadminContactsWithBusiness = await fetch(`${base}/api/messages/contacts`, { headers: superadminHeaders }).then((response) => response.json());
+  assert.ok(superadminContactsWithBusiness.contacts.some((contact) => contact.id === basicBusiness.user.id && contact.role === 'BUSINESS'));
+  const superadminToUserMessage = await fetch(`${base}/api/messages`, { method: 'POST', headers: superadminHeaders, body: JSON.stringify({ recipientId: userAccess.user.id, body: 'Mensaje de Superadmin para visitante' }) }).then((response) => response.json());
+  const userMessagesAfterSuperadmin = await fetch(`${base}/api/messages`, { headers: userAgainHeaders }).then((response) => response.json());
+  assert.ok(userMessagesAfterSuperadmin.messages.some((message) => message.id === superadminToUserMessage.message.id));
+  const superadminToBusinessMessage = await fetch(`${base}/api/messages`, { method: 'POST', headers: superadminHeaders, body: JSON.stringify({ recipientId: basicBusiness.user.id, body: 'Mensaje de Superadmin para negocio' }) }).then((response) => response.json());
+  const businessMessagesAfterSuperadmin = await fetch(`${base}/api/messages`, { headers: basicHeaders }).then((response) => response.json());
+  assert.ok(businessMessagesAfterSuperadmin.messages.some((message) => message.id === superadminToBusinessMessage.message.id));
+  const basicCapability = await fetch(`${base}/api/messages/capabilities?recipientId=${userAccess.user.id}`, { headers: basicHeaders }).then((response) => response.json());
+  const eliteCapability = await fetch(`${base}/api/messages/capabilities?recipientId=${userAccess.user.id}`, { headers: eliteHeaders }).then((response) => response.json());
+  assert.equal(basicCapability.canCall, false);
+  assert.equal(eliteCapability.canCall, true);
+  const callBody = '__MICHELADA_MESSAGE__{"kind":"CALL_AUDIO","status":"Solicitud enviada"}';
+  const blockedCall = await fetch(`${base}/api/messages`, { method: 'POST', headers: basicHeaders, body: JSON.stringify({ recipientId: userAccess.user.id, body: callBody }) });
+  assert.equal(blockedCall.status, 403);
+  const allowedCall = await fetch(`${base}/api/messages`, { method: 'POST', headers: eliteHeaders, body: JSON.stringify({ recipientId: userAccess.user.id, body: callBody }) });
+  assert.equal(allowedCall.status, 201);
 }));
 
 test('demo business access selects a user for the requested subscription plan', async () => withServer(async (base) => {
@@ -58,6 +187,7 @@ test('business dashboard follows the assigned plan and saves photos or menu cont
   assert.equal(update.status, 200);
   const updated = await update.json();
   assert.equal(updated.content.menuItems[0].name, 'Hamburguesa Caribe');
+  assert.equal(updated.content.menuItems[0].categoryId, dashboard.business.categoryId);
 }));
 
 test('public business detail selects catalog or menu presentation', async () => withServer(async (base) => {
@@ -73,7 +203,7 @@ test('public business detail selects catalog or menu presentation', async () => 
   assert.equal(menu.status, 200);
   const menuData = await menu.json();
   assert.equal(menuData.contentMode, 'MENU');
-  assert.equal(menuData.plan.id, 'vip');
+  assert.equal(menuData.plan.id, 'bisness');
   assert.ok(Array.isArray(menuData.content.menuItems));
 
   const missing = await fetch(`${base}/api/businesses/not-a-business`);
@@ -97,7 +227,7 @@ test('administrator dashboard exposes office operations and protects bandwidth a
   const dashboard = await fetch(`${base}/api/admin/dashboard`, { headers });
   assert.equal(dashboard.status, 200);
   const data = await dashboard.json();
-  assert.ok(data.metrics.totalUsers >= 3);
+  assert.ok(data.metrics.totalUsers >= 2);
    assert.equal(data.routerSettings.mode, 'ACCESS_POINT');
    const routerUpdate = await fetch(`${base}/api/admin/router/settings`, { method: 'PUT', headers, body: JSON.stringify({ name: 'Antena terraza', mode: 'REPEATER', ssid: 'Michelada-Terraza', channel: '6', enabled: true, scheduleEnabled: true, timezone: 'America/Caracas', days: ['MON', 'WED', 'FRI'], startTime: '07:30', endTime: '22:15' }) });
    assert.equal(routerUpdate.status, 200);
@@ -128,7 +258,7 @@ test('administrator dashboard exposes office operations and protects bandwidth a
   assert.equal(configuredDashboard.businessPlans.find((plan) => plan.id === 'basico').maxPhotos, 6);
   assert.equal(configuredDashboard.promoPlans.find((plan) => plan.id === 'PROMO_VIDEO').priceUsdCents, 700);
   assert.ok(data.businesses.some((business) => business.status === 'Pagado'));
-  assert.ok(data.businesses.some((business) => business.status === 'Pendiente'));
+  assert.equal(data.businesses.filter((business) => business.status === 'Pagado').length, 8);
   const createdBusiness = await fetch(`${base}/api/admin/businesses`, { method: 'POST', headers, body: JSON.stringify({ name: 'Café Nueva Ola', category: 'Desayunos', detail: 'Café, desayunos y jugos naturales.', address: 'Plaza Central, local 21', phone: '+58 412 555 9090' }) });
   assert.equal(createdBusiness.status, 201);
   const createdBusinessData = await createdBusiness.json();
@@ -194,14 +324,26 @@ test('administrator dashboard exposes office operations and protects bandwidth a
 test('register, login and authenticated feed work', async () => withServer(async (base) => {
   const registration = await fetch(`${base}/api/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ana Local', email: 'ana@example.com', password: 'Segura123!', acceptedLegal: true }) });
   assert.equal(registration.status, 201);
+  const registrationData = await registration.json();
+  assert.match(registrationData.user.contactCode, /^MIC-[A-Z0-9]{12}$/);
   const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'ana@example.com', password: 'Segura123!', deviceId: 'test-device' }) });
   assert.equal(login.status, 200);
-  const { token } = await login.json();
+  const loginData = await login.json();
+  const { token } = loginData;
+  assert.equal(loginData.user.contactCode, registrationData.user.contactCode);
+  const contactQr = await fetch(`${base}/api/auth/contact-qr`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(contactQr.status, 200);
+  const contactQrData = await contactQr.json();
+  assert.equal(contactQrData.contactCode, registrationData.user.contactCode);
+  assert.match(contactQrData.dataUrl, /^data:image\/png;base64,/);
   const feed = await fetch(`${base}/api/feed`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(feed.status, 200);
   const feedData = await feed.json();
-  assert.equal(feedData.businesses.length, 200);
-  assert.equal(feedData.businesses[0].media.length, 2);
+  assert.equal(feedData.businesses.length, 8);
+  assert.equal(feedData.businesses[0].media.length, 3);
+  assert.ok(feedData.businesses.every((business) => /^https:\/\/images\.unsplash\.com\//.test(business.avatarUrl)));
+  assert.equal(feedData.stories.length, 8);
+  assert.ok(feedData.stories.every((story) => /^https:\/\/images\.unsplash\.com\//.test(story.photoUrl)));
   assert.ok(feedData.businesses[0].location.address);
 }));
 
@@ -236,7 +378,7 @@ test('business subscription plans expose the requested limits', async () => with
   const response = await fetch(`${base}/api/business/plans`);
   assert.equal(response.status, 200);
   const { plans } = await response.json();
-  assert.deepEqual(plans.map((plan) => plan.name), ['Básico', 'Impulso', 'Bisness', 'VIP', 'Elite']);
+  assert.deepEqual(plans.map((plan) => plan.name), ['Básico', 'Impulso', 'Business', 'VIP', 'Elite']);
   assert.deepEqual(plans.map((plan) => plan.maxPhotos), [5, 10, 20, 30, 50]);
   assert.deepEqual(plans.map((plan) => plan.maxVideos), [0, 1, 3, 5, 10]);
   assert.deepEqual(plans.map((plan) => plan.internetGigabytes), [0, 0, 20, 30, 50]);
@@ -260,14 +402,14 @@ test('legal acceptance and invalid login are rejected', async () => withServer(a
   assert.equal(login.status, 401);
 }));
 
-test('authenticated users can rate multiple businesses and receive the top twenty', async () => withServer(async (base) => {
+test('authenticated users can rate multiple businesses and receive the complete seeded top list', async () => withServer(async (base) => {
   const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'ana@michelada.local', password: 'Usuario123!', deviceId: 'rating-test' }) });
   assert.equal(login.status, 200);
   const { token } = await login.json();
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
   const before = await fetch(`${base}/api/feed`, { headers });
   const feedBefore = await before.json();
-  assert.equal(feedBefore.topBusinesses.length, 20);
+  assert.equal(feedBefore.topBusinesses.length, 8);
   const first = feedBefore.businesses[0].id;
   const second = feedBefore.businesses[1].id;
   assert.equal((await fetch(`${base}/api/businesses/${first}/ratings`, { method: 'POST', headers, body: JSON.stringify({ score: 5 }) })).status, 200);

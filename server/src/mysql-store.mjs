@@ -4,7 +4,25 @@ import { hashPassword, newId, randomCode } from './security.mjs';
 import { defaultOfficeExpenses } from './office-expenses.mjs';
 
 const iso = (value) => value instanceof Date ? value.toISOString() : value;
-const userFromRow = (row) => row ? ({ id: row.id, name: row.name, email: row.email, avatar: row.avatar_url && !row.avatar_url.startsWith('/uploads/') ? row.avatar_url : row.name.slice(0, 1).toUpperCase(), avatarUrl: row.avatar_url?.startsWith('/uploads/') ? row.avatar_url : null, passwordHash: row.password_hash, role: row.role, acceptedLegalAt: iso(row.accepted_legal_at), createdAt: iso(row.created_at) }) : null;
+const categorySlug = (value) => value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+const callRestrictionMessage = 'Las llamadas requieren un plan activo que las incluya para este tipo de contacto.';
+const messageCallCapability = (caller, recipient) => {
+  const callerPlan = caller?.role === 'BUSINESS' ? caller : null;
+  const recipientPlan = recipient?.role === 'BUSINESS' ? recipient : null;
+  const bothBusinesses = caller?.role === 'BUSINESS' && recipient?.role === 'BUSINESS';
+  const businessAndVisitor = (caller?.role === 'BUSINESS' && recipient?.role === 'USER') || (caller?.role === 'USER' && recipient?.role === 'BUSINESS');
+  const canCall = Boolean(bothBusinesses
+    ? callerPlan?.allowsBusinessCalls && recipientPlan?.allowsBusinessCalls
+    : businessAndVisitor
+      ? (callerPlan || recipientPlan)?.allowsUserCalls
+      : false);
+  return { canCall, canAudioCall: canCall, canVideoCall: canCall, message: canCall ? 'Llamadas disponibles' : callRestrictionMessage };
+};
+const userFromRow = (row) => {
+  if (!row) return null;
+  const avatarUrl = row.avatar_url && (/^https?:\/\//.test(row.avatar_url) || row.avatar_url.startsWith('/uploads/')) ? row.avatar_url : null;
+  return { id: row.id, name: row.name, email: row.email, contactCode: row.contact_code, avatar: avatarUrl ? row.name.slice(0, 1).toUpperCase() : (row.avatar_url || row.name.slice(0, 1).toUpperCase()), avatarUrl, passwordHash: row.password_hash, role: row.role, acceptedLegalAt: iso(row.accepted_legal_at), createdAt: iso(row.created_at) };
+};
 const businessPlanFromRow = (row) => ({
   id: row.id,
   name: row.name,
@@ -73,16 +91,39 @@ export const createMysqlStore = async (url) => {
 
   return {
     mode: 'mysql',
-    async createUser({ name, email, password, role = 'USER' }) {
+    async createUser({ name, email, password, role = 'USER', avatarUrl = null, avatar = null }) {
       const normalizedEmail = email.trim().toLowerCase();
       const [existing] = await pool.execute('SELECT id FROM users WHERE email = ? LIMIT 1', [normalizedEmail]);
       if (existing.length) throw new Error('EMAIL_ALREADY_EXISTS');
       const id = newId();
-      await pool.execute('INSERT INTO users (id, name, email, password_hash, avatar_url, role, accepted_legal_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())', [id, name.trim(), normalizedEmail, await hashPassword(password), name.trim().slice(0, 1).toUpperCase(), role]);
+      const contactCode = `MIC-${randomCode(12)}`;
+      await pool.execute('INSERT INTO users (id, name, email, contact_code, password_hash, avatar_url, role, accepted_legal_at) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())', [id, name.trim(), normalizedEmail, contactCode, await hashPassword(password), avatarUrl || avatar || name.trim().slice(0, 1).toUpperCase(), role]);
       return this.getUser(id);
     },
     async findUserByEmail(email) { const [rows] = await pool.execute('SELECT * FROM users WHERE email = ? LIMIT 1', [email.trim().toLowerCase()]); return userFromRow(rows[0]); },
     async getUser(id) { const [rows] = await pool.execute('SELECT * FROM users WHERE id = ? LIMIT 1', [id]); return userFromRow(rows[0]); },
+    async listMessageContacts(userId) {
+      const [currentRows] = await pool.execute('SELECT role FROM users WHERE id = ? LIMIT 1', [userId]);
+      const currentRole = currentRows[0]?.role;
+      const isAdministration = ['ADMIN', 'SUPERADMIN'].includes(currentRole);
+      const contactsQuery = isAdministration
+        ? currentRole === 'ADMIN'
+          ? "SELECT DISTINCT u.* FROM users u LEFT JOIN messages m ON ((m.sender_id = u.id AND m.recipient_id IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN'))) OR (m.recipient_id = u.id AND m.sender_id IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN')))) WHERE u.id <> ? AND (u.role = 'SUPERADMIN' OR (u.role NOT IN ('ADMIN', 'SUPERADMIN') AND m.id IS NOT NULL)) ORDER BY CASE u.role WHEN 'SUPERADMIN' THEN 0 WHEN 'BUSINESS' THEN 2 ELSE 3 END, u.name ASC"
+          : "SELECT DISTINCT u.* FROM users u LEFT JOIN messages m ON ((m.sender_id = u.id AND m.recipient_id IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN'))) OR (m.recipient_id = u.id AND m.sender_id IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN')))) WHERE u.id <> ? AND (u.role = 'ADMIN' OR (u.role NOT IN ('ADMIN', 'SUPERADMIN') AND m.id IS NOT NULL)) ORDER BY CASE u.role WHEN 'ADMIN' THEN 0 WHEN 'BUSINESS' THEN 2 ELSE 3 END, u.name ASC"
+        : "SELECT DISTINCT u.* FROM users u LEFT JOIN message_thread_hides h ON h.user_id = ? AND h.contact_id = u.id LEFT JOIN messages m ON (m.sender_id = ? AND m.recipient_id = u.id) OR (m.recipient_id = ? AND m.sender_id = u.id) WHERE u.id <> ? AND ((u.id = (SELECT id FROM users WHERE role = 'ADMIN' ORDER BY name ASC, id ASC LIMIT 1)) OR (u.role = 'SUPERADMIN' AND NOT EXISTS (SELECT 1 FROM users admin_user WHERE admin_user.role = 'ADMIN')) OR (m.id IS NOT NULL AND u.role IN ('USER', 'BUSINESS') AND (h.hidden_at IS NULL OR m.created_at > h.hidden_at))) ORDER BY CASE u.role WHEN 'ADMIN' THEN 0 WHEN 'SUPERADMIN' THEN 1 WHEN 'BUSINESS' THEN 2 ELSE 3 END, u.name ASC";
+      const [rows] = await pool.execute(contactsQuery, isAdministration ? [userId] : [userId, userId, userId, userId]);
+      return rows.map(userFromRow).map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+    },
+    async listMessageDirectoryContacts(userId, search = '') {
+      const normalizedSearch = String(search || '').trim();
+      const [currentRows] = await pool.execute('SELECT role FROM users WHERE id = ? LIMIT 1', [userId]);
+      const isSuperadmin = currentRows[0]?.role === 'SUPERADMIN';
+      const roleClause = normalizedSearch ? (isSuperadmin ? "u.role IN ('USER', 'BUSINESS', 'ADMIN')" : "u.role IN ('USER', 'BUSINESS')") : "u.role = 'BUSINESS'";
+      const searchClause = normalizedSearch ? ' AND (u.name LIKE ? OR u.contact_code LIKE ?)' : '';
+      const searchValue = `%${normalizedSearch}%`;
+      const [rows] = await pool.execute(`SELECT u.* FROM users u WHERE u.id <> ? AND ${roleClause}${searchClause} ORDER BY u.name ASC`, normalizedSearch ? [userId, searchValue, searchValue] : [userId]);
+      return rows.map(userFromRow).map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+    },
     async updateProfile({ userId, name, avatar, avatarUrl = undefined, newPassword = null }) {
       const cleanName = name.trim();
       const currentUser = await this.getUser(userId);
@@ -97,6 +138,43 @@ export const createMysqlStore = async (url) => {
     async createSession(userId, deviceId) { const id = newId(); await pool.execute('UPDATE auth_sessions SET revoked_at = UTC_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL', [userId]); await pool.execute('INSERT INTO auth_sessions (id, user_id, device_id, expires_at) VALUES (?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY))', [id, userId, deviceId || 'unknown']); return { id, userId, deviceId: deviceId || 'unknown', lastSeenAt: new Date().toISOString() }; },
     async getSession(id) { const [rows] = await pool.execute('SELECT * FROM auth_sessions WHERE id = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP() LIMIT 1', [id]); if (!rows[0]) return null; await pool.execute('UPDATE auth_sessions SET last_seen_at = UTC_TIMESTAMP() WHERE id = ?', [id]); return { id: rows[0].id, userId: rows[0].user_id, deviceId: rows[0].device_id, lastSeenAt: new Date().toISOString() }; },
     async revokeSession(id) { await pool.execute('UPDATE auth_sessions SET revoked_at = UTC_TIMESTAMP() WHERE id = ?', [id]); },
+    async listCategories() {
+      const [rows] = await pool.execute('SELECT c.id, c.name, c.sort_order AS sortOrder, COUNT(DISTINCT b.id) AS businessCount, (SELECT COUNT(*) FROM business_content_items i WHERE i.category_id = c.id AND i.active = 1) AS productCount FROM categories c LEFT JOIN businesses b ON b.category = c.name AND b.active = 1 WHERE c.active = 1 GROUP BY c.id, c.name, c.sort_order ORDER BY c.sort_order, c.name');
+      return rows.map((row) => ({ id: row.id, name: row.name, sortOrder: Number(row.sortOrder), businessCount: Number(row.businessCount), productCount: Number(row.productCount) }));
+    },
+    async createCategory({ name }) {
+      const cleanName = name.trim();
+      const [existing] = await pool.execute('SELECT id FROM categories WHERE active = 1 AND LOWER(name) = LOWER(?) LIMIT 1', [cleanName]);
+      if (existing.length) throw new Error('CATEGORY_EXISTS');
+      const baseId = categorySlug(cleanName) || `categoria-${Date.now()}`;
+      let id = baseId;
+      let suffix = 2;
+      while ((await pool.execute('SELECT id FROM categories WHERE id = ? LIMIT 1', [id]))[0].length) id = `${baseId}-${suffix++}`;
+      const [[sort]] = await pool.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS sortOrder FROM categories');
+      await pool.execute('INSERT INTO categories (id, name, sort_order, active) VALUES (?, ?, ?, 1)', [id, cleanName, Number(sort.sortOrder)]);
+      return { id, name: cleanName, sortOrder: Number(sort.sortOrder), businessCount: 0, productCount: 0 };
+    },
+    async updateCategory({ categoryId, name }) {
+      const [[current]] = await pool.execute('SELECT id, name, sort_order AS sortOrder FROM categories WHERE id = ? AND active = 1 LIMIT 1', [categoryId]);
+      if (!current) throw new Error('CATEGORY_NOT_FOUND');
+      const cleanName = name.trim();
+      const [existing] = await pool.execute('SELECT id FROM categories WHERE active = 1 AND id <> ? AND LOWER(name) = LOWER(?) LIMIT 1', [categoryId, cleanName]);
+      if (existing.length) throw new Error('CATEGORY_EXISTS');
+      await pool.execute('UPDATE categories SET name = ? WHERE id = ?', [cleanName, categoryId]);
+      await pool.execute('UPDATE businesses SET category = ? WHERE category = ?', [cleanName, current.name]);
+      const [[count]] = await pool.execute('SELECT COUNT(*) AS businessCount FROM businesses WHERE category = ? AND active = 1', [cleanName]);
+      const [[productCount]] = await pool.execute('SELECT COUNT(*) AS productCount FROM business_content_items WHERE category_id = ? AND active = 1', [categoryId]);
+      return { id: categoryId, name: cleanName, sortOrder: Number(current.sortOrder), businessCount: Number(count.businessCount), productCount: Number(productCount.productCount) };
+    },
+    async deleteCategory({ categoryId }) {
+      const [[current]] = await pool.execute('SELECT id, name FROM categories WHERE id = ? AND active = 1 LIMIT 1', [categoryId]);
+      if (!current) throw new Error('CATEGORY_NOT_FOUND');
+      const [[count]] = await pool.execute('SELECT COUNT(*) AS businessCount FROM businesses WHERE category = ? AND active = 1', [current.name]);
+      const [[productCount]] = await pool.execute('SELECT COUNT(*) AS productCount FROM business_content_items WHERE category_id = ? AND active = 1', [categoryId]);
+      if (Number(count.businessCount) || Number(productCount.productCount)) throw new Error('CATEGORY_IN_USE');
+      await pool.execute('UPDATE categories SET active = 0 WHERE id = ?', [categoryId]);
+      return { id: categoryId };
+    },
     async listBusinesses(userId = null) {
       const [rows] = await pool.execute(`
           SELECT id, name, COALESCE(title, name) AS title, slogan, banner_label AS bannerLabel, category, detail,
@@ -105,7 +183,7 @@ export const createMysqlStore = async (url) => {
           COALESCE((SELECT ROUND(AVG(r.score), 1) FROM business_ratings r WHERE r.business_id = b.id), b.rating, 0) AS rating,
           (SELECT COUNT(*) FROM business_ratings r WHERE r.business_id = b.id) AS ratingCount,
           (SELECT r.score FROM business_ratings r WHERE r.business_id = b.id AND r.user_id = ? LIMIT 1) AS myRating,
-          photo_url AS photoUrl, video_url AS videoUrl, sort_order AS sortOrder
+          photo_url AS photoUrl, avatar_url AS avatarUrl, video_url AS videoUrl, sort_order AS sortOrder
         FROM businesses b WHERE b.active = 1 ORDER BY b.sort_order, b.name
       `, [userId]);
       return rows.map((row) => ({
@@ -128,9 +206,9 @@ export const createMysqlStore = async (url) => {
       const [[subscription]] = await pool.execute(`SELECT s.plan_id AS planId, s.content_mode AS contentMode FROM business_subscriptions s WHERE s.business_id = ? AND s.status = 'ACTIVE' AND (s.ends_at IS NULL OR s.ends_at > UTC_TIMESTAMP()) ORDER BY s.created_at DESC LIMIT 1`, [businessId]);
       const plans = await this.listBusinessPlans();
       const plan = plans.find((item) => item.id === subscription?.planId) || null;
-      const [items] = await pool.execute('SELECT id, content_kind AS contentKind, url, label, title, body AS text, price_text AS priceText, sort_order AS sortOrder FROM business_content_items WHERE business_id = ? AND active = 1 ORDER BY content_kind, sort_order, created_at', [businessId]);
+      const [items] = await pool.execute('SELECT i.id, i.content_kind AS contentKind, i.url, i.label, i.category_id AS categoryId, c.name AS categoryName, i.title, i.body AS text, i.price_text AS priceText, i.sort_order AS sortOrder FROM business_content_items i LEFT JOIN categories c ON c.id = i.category_id WHERE i.business_id = ? AND i.active = 1 ORDER BY i.content_kind, i.sort_order, i.created_at', [businessId]);
       const contentMode = plan?.maxMenuItems && subscription?.contentMode === 'MENU' ? 'MENU' : 'PHOTOS';
-      const content = { title: business.title, bannerLabel: business.bannerLabel || 'Presentación del negocio', slogan: business.slogan || business.description || '', description: business.description || business.detail || '', address: business.address || '', phone: business.phone || '', hours: business.hours || '', priceRange: business.priceRange || '$', bannerUrl: business.photoUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO'), menuItems: items.filter((item) => item.contentKind === 'MENU').map((item) => ({ label: item.label || '', name: item.title || '', description: item.text || '', priceText: item.priceText || '' })) };
+      const content = { title: business.title, bannerLabel: business.bannerLabel || 'Presentación del negocio', slogan: business.slogan || business.description || '', description: business.description || business.detail || '', address: business.address || '', phone: business.phone || '', hours: business.hours || '', priceRange: business.priceRange || '$', bannerUrl: business.photoUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO'), menuItems: items.filter((item) => item.contentKind === 'MENU').map((item) => ({ label: item.label || '', categoryId: item.categoryId || '', categoryName: item.categoryName || '', name: item.title || '', description: item.text || '', priceText: item.priceText || '' })) };
       return { business, plan: plan ? { id: plan.id, name: plan.name } : null, contentMode, content };
     },
     async listTopBusinesses(userId = null, limit = 20) {
@@ -139,9 +217,11 @@ export const createMysqlStore = async (url) => {
     },
     async createBusiness({ name, category, detail, address = '', phone = '' }) {
       const id = newId();
+      const [[categoryRow]] = await pool.execute('SELECT id, name FROM categories WHERE active = 1 AND (id = ? OR name = ?) LIMIT 1', [category.trim(), category.trim()]);
+      if (!categoryRow) throw new Error('CATEGORY_NOT_FOUND');
       const [[sortRow]] = await pool.query('SELECT COALESCE(MAX(sort_order), 0) + 1 AS nextSortOrder FROM businesses');
-      await pool.execute('INSERT INTO businesses (id, name, title, category, detail, description, color, action, address, phone, active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)', [id, name.trim(), name.trim(), category.trim(), detail.trim(), detail.trim(), '#FFB703', 'Ver muro', address.trim(), phone.trim(), Number(sortRow.nextSortOrder)]);
-      return { id, name: name.trim(), title: name.trim(), category: category.trim(), detail: detail.trim(), description: detail.trim(), color: '#FFB703', action: 'Ver muro', address: address.trim(), latitude: null, longitude: null, phone: phone.trim(), hours: 'Por definir', priceRange: '$', rating: 0, ratingCount: 0, photoUrl: null, videoUrl: null, media: [], location: { address: address.trim(), latitude: null, longitude: null }, sortOrder: Number(sortRow.nextSortOrder) };
+      await pool.execute('INSERT INTO businesses (id, name, title, category, detail, description, color, action, address, phone, active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)', [id, name.trim(), name.trim(), categoryRow.name, detail.trim(), detail.trim(), '#FFB703', 'Ver muro', address.trim(), phone.trim(), Number(sortRow.nextSortOrder)]);
+      return { id, name: name.trim(), title: name.trim(), category: categoryRow.name, categoryId: categoryRow.id, detail: detail.trim(), description: detail.trim(), color: '#FFB703', action: 'Ver muro', address: address.trim(), latitude: null, longitude: null, phone: phone.trim(), hours: 'Por definir', priceRange: '$', rating: 0, ratingCount: 0, photoUrl: null, videoUrl: null, media: [], location: { address: address.trim(), latitude: null, longitude: null }, sortOrder: Number(sortRow.nextSortOrder) };
     },
     async rateBusiness({ businessId, userId, score }) {
       const [businesses] = await pool.execute('SELECT id FROM businesses WHERE id = ? AND active = 1 LIMIT 1', [businessId]);
@@ -171,19 +251,22 @@ export const createMysqlStore = async (url) => {
     async updateBusinessPlan({ planId, name, description, priceUsdCents, maxPhotos, maxMenuItems, maxVideos, internetGigabytes, features }) { const [result] = await pool.execute('UPDATE business_plans SET name = ?, description = ?, price_usd_cents = ?, max_photos = ?, max_menu_items = ?, max_videos = ?, internet_gigabytes = ?, features_json = ? WHERE id = ? AND active = 1', [name, description, priceUsdCents, maxPhotos, maxMenuItems, maxVideos, internetGigabytes, JSON.stringify(features), planId]); if (!result.affectedRows) throw new Error('BUSINESS_PLAN_NOT_FOUND'); return (await this.listBusinessPlans()).find((plan) => plan.id === planId); },
     async updatePromoPlan({ promoId, name, priceUsdCents, durationDays }) { const [result] = await pool.execute('UPDATE promo_plans SET name = ?, price_usd_cents = ?, duration_days = ? WHERE id = ? AND active = 1', [name, priceUsdCents, durationDays, promoId]); if (!result.affectedRows) throw new Error('PROMO_PLAN_NOT_FOUND'); return (await this.listPromoPlans()).find((plan) => plan.id === promoId); },
     async businessDashboard(userId) {
-      const [[row]] = await pool.execute(`SELECT b.id, b.name, COALESCE(b.title, b.name) AS title, b.slogan, b.banner_label AS bannerLabel, b.category, b.detail, COALESCE(b.description, b.detail) AS description, b.address, b.phone, b.hours, b.price_range AS priceRange, b.photo_url AS bannerUrl, b.video_url AS videoUrl, s.plan_id AS planId, s.content_mode AS contentMode, s.starts_at AS startsAt, s.ends_at AS endsAt, s.status FROM business_owners o JOIN businesses b ON b.id = o.business_id LEFT JOIN business_subscriptions s ON s.business_id = b.id AND s.status = 'ACTIVE' AND s.ends_at > UTC_TIMESTAMP() WHERE o.user_id = ? AND b.active = 1 LIMIT 1`, [userId]);
+      const [[row]] = await pool.execute(`SELECT b.id, b.name, COALESCE(b.title, b.name) AS title, b.slogan, b.banner_label AS bannerLabel, b.category, c.id AS categoryId, b.detail, COALESCE(b.description, b.detail) AS description, b.address, b.phone, b.hours, b.price_range AS priceRange, b.photo_url AS bannerUrl, b.avatar_url AS avatarUrl, b.video_url AS videoUrl, s.plan_id AS planId, s.content_mode AS contentMode, s.starts_at AS startsAt, s.ends_at AS endsAt, s.status FROM business_owners o JOIN businesses b ON b.id = o.business_id LEFT JOIN categories c ON c.name = b.category AND c.active = 1 LEFT JOIN business_subscriptions s ON s.business_id = b.id AND s.status = 'ACTIVE' AND s.ends_at > UTC_TIMESTAMP() WHERE o.user_id = ? AND b.active = 1 LIMIT 1`, [userId]);
       if (!row) throw new Error('BUSINESS_NOT_ASSIGNED');
       const plans = await this.listBusinessPlans();
       const plan = plans.find((item) => item.id === row.planId);
       if (!plan) throw new Error('BUSINESS_PLAN_REQUIRED');
-      const [items] = await pool.execute('SELECT id, content_kind AS contentKind, url, label, title, body AS text, price_text AS priceText, sort_order AS sortOrder FROM business_content_items WHERE business_id = ? AND active = 1 ORDER BY content_kind, sort_order, created_at', [row.id]);
+      const [items] = await pool.execute('SELECT i.id, i.content_kind AS contentKind, i.url, i.label, i.category_id AS categoryId, c.name AS categoryName, i.title, i.body AS text, i.price_text AS priceText, i.sort_order AS sortOrder FROM business_content_items i LEFT JOIN categories c ON c.id = i.category_id WHERE i.business_id = ? AND i.active = 1 ORDER BY i.content_kind, i.sort_order, i.created_at', [row.id]);
       const contentMode = plan.maxMenuItems && row.contentMode === 'MENU' ? 'MENU' : 'PHOTOS';
-      return { business: { id: row.id, name: row.name, title: row.title, slogan: row.slogan || row.description || '', bannerLabel: row.bannerLabel || 'Presentación del negocio', category: row.category, detail: row.detail, description: row.description, address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', photoUrl: row.bannerUrl || '', videoUrl: row.videoUrl || '' }, plan, contentMode, content: { title: row.title, bannerLabel: row.bannerLabel || 'Presentación del negocio', slogan: row.slogan || row.description || '', description: row.description || row.detail || '', address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', bannerUrl: row.bannerUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO'), menuItems: items.filter((item) => item.contentKind === 'MENU') } };
+      return { business: { id: row.id, name: row.name, title: row.title, slogan: row.slogan || row.description || '', bannerLabel: row.bannerLabel || 'Presentación del negocio', category: row.category, categoryId: row.categoryId, detail: row.detail, description: row.description, address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', photoUrl: row.bannerUrl || '', avatarUrl: row.avatarUrl || '', videoUrl: row.videoUrl || '' }, plan, contentMode, content: { title: row.title, bannerLabel: row.bannerLabel || 'Presentación del negocio', slogan: row.slogan || row.description || '', description: row.description || row.detail || '', address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', bannerUrl: row.bannerUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO'), menuItems: items.filter((item) => item.contentKind === 'MENU') } };
     },
     async updateBusinessContent({ userId, content }) {
       const current = await this.businessDashboard(userId);
       const { plan, contentMode } = current;
       if (content.videos.length > plan.maxVideos || (contentMode === 'PHOTOS' && content.photos.length > plan.maxPhotos) || (contentMode === 'MENU' && content.menuItems.length > plan.maxMenuItems)) throw new Error('CONTENT_LIMIT_EXCEEDED');
+      const [categoryRows] = await pool.execute('SELECT id, name FROM categories WHERE active = 1');
+      const defaultCategory = categoryRows.find((category) => category.id === current.business.categoryId || category.name === current.business.category) || categoryRows[0];
+      const resolveCategoryId = (value) => { const category = categoryRows.find((item) => item.id === value || item.name === value); if (value && !category) throw new Error('CATEGORY_NOT_FOUND'); return category?.id || defaultCategory?.id || null; };
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();
@@ -193,9 +276,9 @@ export const createMysqlStore = async (url) => {
         const items = [
           ...content.photos.map((item, index) => ({ ...item, kind: 'PHOTO', sortOrder: index + 1 })),
           ...content.videos.map((item, index) => ({ ...item, kind: 'VIDEO', sortOrder: index + 1 })),
-          ...content.menuItems.map((item, index) => ({ url: '', label: item.label, title: item.name, text: item.description, priceText: item.priceText, kind: 'MENU', sortOrder: index + 1 })),
+          ...content.menuItems.map((item, index) => ({ url: '', label: item.label, categoryId: resolveCategoryId(item.categoryId), title: item.name, text: item.description, priceText: item.priceText, kind: 'MENU', sortOrder: index + 1 })),
         ];
-        for (const item of items) await connection.execute('INSERT INTO business_content_items (id, business_id, content_kind, url, label, title, body, price_text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [newId(), businessId, item.kind, item.url || null, item.label || null, item.title || '', item.text || '', item.priceText || null, item.sortOrder]);
+        for (const item of items) await connection.execute('INSERT INTO business_content_items (id, business_id, content_kind, url, label, category_id, title, body, price_text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [newId(), businessId, item.kind, item.url || null, item.label || null, resolveCategoryId(item.categoryId), item.title || '', item.text || '', item.priceText || null, item.sortOrder]);
         await connection.commit();
         return this.businessDashboard(userId);
       } catch (error) { await connection.rollback(); throw error; } finally { connection.release(); }
@@ -310,10 +393,48 @@ export const createMysqlStore = async (url) => {
       const enteredCount = Number(entered[0].count);
       const exitedCount = Number(exited[0].count);
       const routerSettings = routerSetting ? { ...routerSetting, enabled: Boolean(routerSetting.enabled), scheduleEnabled: Boolean(routerSetting.scheduleEnabled), days: typeof routerSetting.daysJson === 'string' ? JSON.parse(routerSetting.daysJson) : routerSetting.daysJson, updatedAt: iso(routerSetting.updatedAt) } : null;
-      return { metrics: { totalUsers: Number(userCount[0].count), currentConnections: Number(current[0].count), enteredToday: enteredCount, exitedToday: exitedCount, totalBusinesses: Number(businessCount[0].count), paidBusinesses: Number(paidBusinesses[0].count), businessDebtors: Math.max(Number(businessCount[0].count) - Number(paidBusinesses[0].count), 0), businesses: Number(businessCount[0].count), operationsToday: Number(operationsToday[0].count) }, activity: [{ label: 'Hoy', entered: enteredCount, exited: exitedCount }], users, networkSettings: { contractedMbps }, routerSettings, userConsumption: networkTraffic.userConsumption, networkTraffic, businesses: businesses.map((business) => ({ ...business, endsAt: iso(business.endsAt) })), internetPlans: plans, businessPlans, promoPlans, salesAnalytics: buildSalesAnalytics(dailySales, codeSalesByPlan, businessSalesByPlan, plans, businessPlans), operations };
+      return { metrics: { totalUsers: Number(userCount[0].count), currentConnections: Number(current[0].count), enteredToday: enteredCount, exitedToday: exitedCount, totalBusinesses: Number(businessCount[0].count), paidBusinesses: Number(paidBusinesses[0].count), businessDebtors: Math.max(Number(businessCount[0].count) - Number(paidBusinesses[0].count), 0), businesses: Number(businessCount[0].count), operationsToday: Number(operationsToday[0].count) }, activity: [{ label: 'Hoy', entered: enteredCount, exited: exitedCount }], users, networkSettings: { contractedMbps }, routerSettings, userConsumption: networkTraffic.userConsumption, networkTraffic, businesses: businesses.map((business) => ({ ...business, endsAt: iso(business.endsAt) })), internetPlans: plans, businessPlans, promoPlans, categories: await this.listCategories(), salesAnalytics: buildSalesAnalytics(dailySales, codeSalesByPlan, businessSalesByPlan, plans, businessPlans), operations };
     },
-    async listMessages(userId) { const [rows] = await pool.execute('SELECT id, sender_id AS senderId, recipient_id AS recipientId, body, created_at AS createdAt FROM messages WHERE sender_id = ? OR recipient_id = ? ORDER BY created_at DESC LIMIT 200', [userId, userId]); return rows.map((row) => ({ ...row, createdAt: iso(row.createdAt) })); },
-    async createMessage({ senderId, recipientId, body }) { const id = newId(); await pool.execute('INSERT INTO messages (id, sender_id, recipient_id, body) VALUES (?, ?, ?, ?)', [id, senderId, recipientId, body.trim()]); return { id, senderId, recipientId, body: body.trim(), createdAt: new Date().toISOString() }; },
+    async getMessageCallCapability(userId, recipientId) {
+      const [rows] = await pool.execute(`SELECT u.id, u.role, COALESCE(bp.allows_business_calls, 0) AS allowsBusinessCalls, COALESCE(bp.allows_user_calls, 0) AS allowsUserCalls
+        FROM users u
+        LEFT JOIN business_owners bo ON bo.user_id = u.id
+        LEFT JOIN business_subscriptions bs ON bs.id = (SELECT s.id FROM business_subscriptions s WHERE s.business_id = bo.business_id AND s.status = 'ACTIVE' AND (s.ends_at IS NULL OR s.ends_at > UTC_TIMESTAMP()) ORDER BY s.created_at DESC LIMIT 1)
+        LEFT JOIN business_plans bp ON bp.id = bs.plan_id
+        WHERE u.id IN (?, ?)`, [userId, recipientId]);
+      const profiles = new Map(rows.map((row) => [row.id, { ...row, allowsBusinessCalls: Boolean(row.allowsBusinessCalls), allowsUserCalls: Boolean(row.allowsUserCalls) }]));
+      return messageCallCapability(profiles.get(userId), profiles.get(recipientId));
+    },
+    async listMessages(userId) {
+      const [[roleRows]] = await pool.execute('SELECT role FROM users WHERE id = ? LIMIT 1', [userId]);
+      const isAdministration = ['ADMIN', 'SUPERADMIN'].includes(roleRows[0]?.role);
+      const messageWhere = isAdministration
+        ? "m.sender_id = ? OR m.recipient_id = ? OR sender.role IN ('ADMIN', 'SUPERADMIN') OR recipient.role IN ('ADMIN', 'SUPERADMIN')"
+        : 'm.sender_id = ? OR m.recipient_id = ?';
+      const [[rows], [hiddenRows]] = await Promise.all([
+        pool.execute(`SELECT m.id, m.sender_id AS senderId, m.recipient_id AS recipientId, m.body, m.created_at AS createdAt, sender.role AS senderRole, recipient.role AS recipientRole FROM messages m JOIN users sender ON sender.id = m.sender_id JOIN users recipient ON recipient.id = m.recipient_id WHERE ${messageWhere} ORDER BY m.created_at DESC LIMIT 200`, [userId, userId]),
+        pool.execute('SELECT contact_id AS contactId, hidden_at AS hiddenAt FROM message_thread_hides WHERE user_id = ?', [userId]),
+      ]);
+      const hidden = new Map(hiddenRows.map((row) => [row.contactId, row.hiddenAt]));
+      return rows.map((row) => ({ ...row, createdAt: iso(row.createdAt) })).filter((message) => { const contactId = message.senderId === userId ? message.recipientId : message.senderId; const hiddenAt = hidden.get(contactId); return !hiddenAt || new Date(message.createdAt) > new Date(hiddenAt); });
+    },
+    async unreadMessageCount(userId) { return (await this.unreadMessageSummary(userId)).unreadCount; },
+    async unreadMessageSummary(userId) {
+      const [[roleRows]] = await pool.execute('SELECT role FROM users WHERE id = ? LIMIT 1', [userId]);
+      const isAdministration = ['ADMIN', 'SUPERADMIN'].includes(roleRows[0]?.role);
+      const unreadWhere = isAdministration
+        ? "m.sender_id <> ? AND ((m.recipient_id IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN')) AND m.sender_id NOT IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN'))) OR (m.recipient_id = ? AND m.sender_id IN (SELECT id FROM users WHERE role IN ('ADMIN', 'SUPERADMIN'))))"
+        : 'm.recipient_id = ?';
+      const unreadParams = isAdministration ? [userId, userId, userId] : [userId, userId];
+      const [[row], [contactRows]] = await Promise.all([
+        pool.execute(`SELECT COUNT(*) AS unreadCount FROM messages m LEFT JOIN message_thread_reads r ON r.user_id = ? AND r.contact_id = m.sender_id WHERE ${unreadWhere} AND (r.read_at IS NULL OR m.created_at > r.read_at)`, unreadParams),
+        pool.execute(`SELECT m.sender_id AS contactId, COUNT(*) AS unreadCount FROM messages m LEFT JOIN message_thread_reads r ON r.user_id = ? AND r.contact_id = m.sender_id WHERE ${unreadWhere} AND (r.read_at IS NULL OR m.created_at > r.read_at) GROUP BY m.sender_id`, unreadParams),
+      ]);
+      return { unreadCount: Number(row[0].unreadCount || 0), unreadByContact: Object.fromEntries(contactRows.map((item) => [item.contactId, Number(item.unreadCount || 0)])) };
+    },
+    async markMessageThreadRead(userId, contactId) { const [[contact]] = await pool.execute('SELECT id FROM users WHERE id = ? LIMIT 1', [contactId]); if (!contact) throw new Error('USER_NOT_FOUND'); await pool.execute('INSERT INTO message_thread_reads (user_id, contact_id, read_at) VALUES (?, ?, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE read_at = UTC_TIMESTAMP()', [userId, contactId]); },
+    async createMessage({ senderId, recipientId, body }) { const [[recipient]] = await pool.execute('SELECT id FROM users WHERE id = ? LIMIT 1', [recipientId]); if (!recipient) throw new Error('USER_NOT_FOUND'); const id = newId(); await pool.execute('INSERT INTO messages (id, sender_id, recipient_id, body) VALUES (?, ?, ?, ?)', [id, senderId, recipientId, body.trim()]); await pool.execute('DELETE FROM message_thread_hides WHERE (user_id = ? AND contact_id = ?) OR (user_id = ? AND contact_id = ?)', [senderId, recipientId, recipientId, senderId]); return { id, senderId, recipientId, body: body.trim(), createdAt: new Date().toISOString() }; },
+    async hideMessageThread(userId, contactId) { const [[contact]] = await pool.execute("SELECT id, role FROM users WHERE id = ? LIMIT 1", [contactId]); if (!contact) throw new Error('USER_NOT_FOUND'); if (['ADMIN', 'SUPERADMIN'].includes(contact.role)) throw new Error('THREAD_NOT_DELETABLE'); await pool.execute('DELETE FROM messages WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)', [userId, contactId, contactId, userId]); await pool.execute('DELETE FROM message_thread_hides WHERE (user_id = ? AND contact_id = ?) OR (user_id = ? AND contact_id = ?)', [userId, contactId, contactId, userId]); await pool.execute('DELETE FROM message_thread_reads WHERE (user_id = ? AND contact_id = ?) OR (user_id = ? AND contact_id = ?)', [userId, contactId, contactId, userId]); },
     async summary() { const [[sessions], [users], [businesses], [codes]] = await Promise.all([pool.query('SELECT COUNT(*) AS count FROM auth_sessions WHERE revoked_at IS NULL AND expires_at > UTC_TIMESTAMP()'), pool.query('SELECT COUNT(*) AS count FROM users'), pool.query('SELECT COUNT(*) AS count FROM businesses WHERE active = 1'), pool.query('SELECT COUNT(*) AS count FROM access_codes')]); return { activeSessions: sessions[0].count, users: users[0].count, businesses: businesses[0].count, issuedCodes: codes[0].count }; },
   };
 };

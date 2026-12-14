@@ -1,15 +1,39 @@
 import os from 'node:os';
 import { newId, hashPassword, randomCode } from './security.mjs';
-import { allSeedUsers, businessPlanDemoUsers, businessSubscriptionPlans, createCatalog, createSeedRatings, seedCredentials } from './catalog.mjs';
+import { allSeedUsers, businessPlanDemoUsers, businessSubscriptionPlans, catalogCategories, createCatalog, createSeedRatings, seedCredentials } from './catalog.mjs';
 import { defaultOfficeExpenses } from './office-expenses.mjs';
 
 const now = () => new Date().toISOString();
+const categorySlug = (value) => value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+const messageThreadKey = (userId, contactId) => `${userId}:${contactId}`;
+const isAdministrationRole = (role) => ['ADMIN', 'SUPERADMIN'].includes(role);
 const operationStatus = (operation) => operation.expiresAt && operation.expiresAt <= now() ? 'EXPIRED' : 'ACTIVE';
 const defaultPromoPlans = () => [
   { id: 'PROMO_VIDEO', name: 'Vídeos promocionales', priceUsdCents: 500, durationDays: 30 },
   { id: 'BANNER', name: 'Anuncios en banner principal', priceUsdCents: 250, durationDays: 30 },
 ];
 const defaultBusinessPlanPrices = Object.freeze({ basico: 2500, impulso: 5000, bisness: 10000, vip: 15000, elite: 25000 });
+const callRestrictionMessage = 'Las llamadas requieren un plan activo que las incluya para este tipo de contacto.';
+const activePlanForUser = (state, userId) => {
+  const businessId = state.businessOwners.get(userId);
+  const subscription = businessId ? state.businessSubscriptions.get(businessId) : null;
+  if (!subscription || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) return null;
+  return state.businessPlans.find((plan) => plan.id === subscription.planId) || null;
+};
+const messageCallCapability = (state, userId, recipientId) => {
+  const caller = state.users.get(userId);
+  const recipient = state.users.get(recipientId);
+  const callerPlan = caller?.role === 'BUSINESS' ? activePlanForUser(state, caller.id) : null;
+  const recipientPlan = recipient?.role === 'BUSINESS' ? activePlanForUser(state, recipient.id) : null;
+  const bothBusinesses = caller?.role === 'BUSINESS' && recipient?.role === 'BUSINESS';
+  const businessAndVisitor = (caller?.role === 'BUSINESS' && recipient?.role === 'USER') || (caller?.role === 'USER' && recipient?.role === 'BUSINESS');
+  const canCall = Boolean(bothBusinesses
+    ? callerPlan?.allowsBusinessCalls && recipientPlan?.allowsBusinessCalls
+    : businessAndVisitor
+      ? (callerPlan || recipientPlan)?.allowsUserCalls
+      : false);
+  return { canCall, canAudioCall: canCall, canVideoCall: canCall, message: canCall ? 'Llamadas disponibles' : callRestrictionMessage };
+};
 
 const createSeedAdminOperations = (businesses, plans, businessPlans) => {
   const operations = [];
@@ -111,12 +135,13 @@ const createSeedAdminPayments = (operations, plans, businessPlans) => {
   return operations.filter((operation) => operation.type === 'INTERNET_CODE' || operation.type === 'BUSINESS_PLAN').map((operation, index) => ({ id: `seed-payment-${index}`, operationId: operation.id, saleType: operation.type, planId: operation.planId, planName: operation.type === 'INTERNET_CODE' ? codePlanPrices.get(operation.planId)?.name : businessPlanNames.get(operation.planId), paymentMethod: methods[index % methods.length], amountCents: operation.type === 'INTERNET_CODE' ? codePlanPrices.get(operation.planId)?.priceUsdCents || 100 : businessPlanPrices.get(operation.planId) || 100, paidAt: operation.createdAt }));
 };
 const seedPaidBusinessSubscriptions = (state) => {
-  const planIds = ['basico', 'impulso', 'bisness', 'vip', 'elite'];
   const methods = ['CASH', 'CARD', 'TRANSFER'];
-  state.businesses.slice(0, 12).forEach((business, index) => {
-    const planId = planIds[index % planIds.length];
+  businessPlanDemoUsers.forEach((demoUser, index) => {
+    const business = state.businesses.find((item) => item.id === demoUser.businessId);
+    if (!business) return;
+    const planId = demoUser.planId;
     const startsAt = new Date(Date.now() - (index + 1) * 86400000).toISOString();
-    state.businessSubscriptions.set(business.id, { id: `seed-subscription-${business.id}`, businessId: business.id, planId, contentMode: state.businessPlans.find((plan) => plan.id === planId)?.maxMenuItems ? (index % 2 ? 'MENU' : 'PHOTOS') : 'PHOTOS', startsAt, endsAt: new Date(Date.now() + (365 - index) * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'seed' });
+    state.businessSubscriptions.set(business.id, { id: `seed-subscription-${business.id}`, businessId: business.id, planId, contentMode: demoUser.contentMode, startsAt, endsAt: new Date(Date.now() + (365 - index) * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'seed' });
     state.adminOperations.push({ id: `seed-business-payment-${business.id}`, type: 'BUSINESS_PLAN', planId, businessId: business.id, planName: state.businessPlans.find((plan) => plan.id === planId)?.name, label: 'Plan de negocio vendido', detail: `${business.name} · ${planId} · ${methods[index % methods.length]}`, createdAt: startsAt });
   });
 };
@@ -131,15 +156,16 @@ const defaultBusinessContent = (business) => ({
   hours: business.hours || '',
   priceRange: business.priceRange || '$',
   bannerUrl: business.photoUrl || '',
-  photos: (business.media || []).filter((item) => item.mediaKind === 'PHOTO').map((item) => ({ id: item.id, url: item.url, label: 'Foto del catálogo', title: business.title || business.name, text: business.description || business.detail || '' })),
+  photos: (business.media || []).filter((item) => item.mediaKind === 'PHOTO').map((item) => ({ id: item.id, url: item.url, label: 'Foto del catálogo', categoryId: business.categoryId, categoryName: business.category, title: business.title || business.name, text: business.description || business.detail || '' })),
   videos: (business.media || []).filter((item) => item.mediaKind === 'VIDEO').map((item) => ({ id: item.id, url: item.url, title: 'Vídeo promocional', text: '' })),
-  menuItems: [],
+  menuItems: (business.menuItems || []).map((item, index) => ({ id: `${business.id}-menu-${index + 1}`, ...item, sortOrder: index + 1 })),
 });
 const contentModeForPlan = (plan, requested) => plan?.maxMenuItems && requested === 'MENU' ? 'MENU' : 'PHOTOS';
 
 const seed = () => ({
   users: new Map(),
   sessions: new Map(),
+  categories: catalogCategories.map((category) => ({ ...category })),
   businesses: createCatalog(),
   stories: createCatalog().map((business) => ({ id: `${business.id}-story`, businessId: business.id, name: business.name, text: business.promo.title, photoUrl: business.photoUrl, category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })),
   plans: [
@@ -152,6 +178,8 @@ const seed = () => ({
   promoPlans: defaultPromoPlans(),
   codes: new Map(),
   messages: [],
+  messageThreadHides: new Map(),
+  messageThreadReads: new Map(),
   payments: new Map(),
   ratings: new Map(),
   bandwidthAssignments: new Map(),
@@ -184,7 +212,7 @@ export const createMemoryStore = async () => {
 
   const store = {
     mode: 'memory',
-    async createUser({ name, email, password, role = 'USER' }) {
+    async createUser({ name, email, password, role = 'USER', avatarUrl = null, avatar = null }) {
       const normalizedEmail = email.trim().toLowerCase();
       if ([...state.users.values()].some((user) => user.email === normalizedEmail)) throw new Error('EMAIL_ALREADY_EXISTS');
       let passwordHash = passwordHashes.get(password);
@@ -192,7 +220,9 @@ export const createMemoryStore = async () => {
         passwordHash = await hashPassword(password);
         passwordHashes.set(password, passwordHash);
       }
-      const user = { id: newId(), name: name.trim(), email: normalizedEmail, passwordHash, avatar: name.trim().slice(0, 1).toUpperCase(), avatarUrl: null, role, acceptedLegalAt: now(), createdAt: now() };
+      let contactCode;
+      do contactCode = `MIC-${randomCode(12)}`; while ([...state.users.values()].some((existing) => existing.contactCode === contactCode));
+      const user = { id: newId(), name: name.trim(), email: normalizedEmail, contactCode, passwordHash, avatar: avatar || name.trim().slice(0, 1).toUpperCase(), avatarUrl: avatarUrl || null, role, acceptedLegalAt: now(), createdAt: now() };
       state.users.set(user.id, user);
       return publicUser(user);
     },
@@ -200,6 +230,37 @@ export const createMemoryStore = async () => {
       return [...state.users.values()].find((user) => user.email === email.trim().toLowerCase()) || null;
     },
     async getUser(id) { return state.users.get(id) || null; },
+    async listMessageContacts(userId) {
+      const currentUser = state.users.get(userId);
+      const allUsers = [...state.users.values()];
+      const administrationContact = allUsers.filter((user) => user.role === 'ADMIN').sort((left, right) => left.name.localeCompare(right.name, 'es', { sensitivity: 'base' }) || left.id.localeCompare(right.id))[0] || allUsers.find((user) => user.role === 'SUPERADMIN');
+      const administrationIds = new Set(allUsers.filter((user) => isAdministrationRole(user.role)).map((user) => user.id));
+      const conversationIds = new Set();
+      for (const message of state.messages) {
+        const belongsToAdministration = administrationIds.has(message.senderId) || administrationIds.has(message.recipientId);
+        if (message.senderId !== userId && message.recipientId !== userId && !(isAdministrationRole(currentUser?.role) && belongsToAdministration)) continue;
+        const contactId = message.senderId === userId ? message.recipientId : message.recipientId === userId ? message.senderId : administrationIds.has(message.senderId) ? message.recipientId : message.senderId;
+        conversationIds.add(contactId);
+      }
+      const visibleUsers = isAdministrationRole(currentUser?.role)
+        ? allUsers.filter((user) => (currentUser?.role === 'ADMIN' && user.role === 'SUPERADMIN') || (currentUser?.role === 'SUPERADMIN' && user.role === 'ADMIN') || (!isAdministrationRole(user.role) && conversationIds.has(user.id)))
+        : allUsers.filter((user) => {
+          const hiddenAt = state.messageThreadHides.get(messageThreadKey(userId, user.id));
+          return (!hiddenAt && user.id === administrationContact?.id) || (conversationIds.has(user.id) && ['USER', 'BUSINESS'].includes(user.role) && (!hiddenAt || state.messages.some((message) => (message.senderId === userId && message.recipientId === user.id || message.recipientId === userId && message.senderId === user.id) && message.createdAt > hiddenAt)));
+        });
+      return visibleUsers
+        .filter((user) => user.id !== userId)
+        .sort((left, right) => ({ SUPERADMIN: 0, ADMIN: 1, BUSINESS: 2, USER: 3 }[left.role] ?? 4) - ({ SUPERADMIN: 0, ADMIN: 1, BUSINESS: 2, USER: 3 }[right.role] ?? 4) || left.name.localeCompare(right.name))
+        .map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+    },
+    async listMessageDirectoryContacts(userId, search = '') {
+      const currentUser = state.users.get(userId);
+      const normalizedSearch = String(search || '').trim().toLocaleLowerCase();
+      return [...state.users.values()]
+        .filter((user) => user.id !== userId && (user.role === 'BUSINESS' || (normalizedSearch && (user.role === 'USER' || (currentUser?.role === 'SUPERADMIN' && user.role === 'ADMIN')))) && (!normalizedSearch || `${user.name} ${user.contactCode}`.toLocaleLowerCase().includes(normalizedSearch)))
+        .sort((left, right) => left.name.localeCompare(right.name, 'es', { sensitivity: 'base' }))
+        .map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+    },
     async updateProfile({ userId, name, avatar, avatarUrl = undefined, newPassword = null }) {
       const user = state.users.get(userId);
       if (!user) throw new Error('USER_NOT_FOUND');
@@ -212,7 +273,8 @@ export const createMemoryStore = async () => {
     async createDemoAccess(role, planId = null) {
       const selectedPlanUser = role === 'BUSINESS' ? businessPlanDemoUsers.find((user) => user.planId === planId) : null;
       if (role === 'BUSINESS' && !selectedPlanUser) throw new Error('DEMO_BUSINESS_PLAN_NOT_FOUND');
-      const demoUser = selectedPlanUser || { name: `Demo ${role}`, email: `demo-${role.toLowerCase()}@michelada.local`, password: randomCode(24) };
+      const systemDemoUser = role === 'SUPERADMIN' ? seedCredentials.superadmin : role === 'ADMIN' ? seedCredentials.administration : null;
+      const demoUser = selectedPlanUser || systemDemoUser || { name: `Demo ${role}`, email: `demo-${role.toLowerCase()}@michelada.local`, password: randomCode(24) };
       const email = demoUser.email;
       let user = await this.findUserByEmail(email);
       if (!user) {
@@ -220,11 +282,10 @@ export const createMemoryStore = async () => {
         user = await this.findUserByEmail(email);
       }
       if (role === 'BUSINESS' && selectedPlanUser) {
-        const businessIndex = businessPlanDemoUsers.findIndex((item) => item.planId === selectedPlanUser.planId);
-        const business = state.businesses[businessIndex] || state.businesses[0];
+        const business = state.businesses.find((item) => item.id === selectedPlanUser.businessId) || state.businesses[0];
         const plan = state.businessPlans.find((item) => item.id === selectedPlanUser.planId);
         state.businessOwners.set(user.id, business.id);
-        state.businessSubscriptions.set(business.id, { id: `demo-subscription-${business.id}`, businessId: business.id, planId: selectedPlanUser.planId, contentMode: contentModeForPlan(plan, plan?.maxMenuItems ? (businessIndex % 2 === 0 ? 'MENU' : 'PHOTOS') : 'PHOTOS'), startsAt: now(), endsAt: new Date(Date.now() + 365 * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'demo' });
+        state.businessSubscriptions.set(business.id, { id: `demo-subscription-${business.id}`, businessId: business.id, planId: selectedPlanUser.planId, contentMode: contentModeForPlan(plan, selectedPlanUser.contentMode), startsAt: now(), endsAt: new Date(Date.now() + 365 * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'demo' });
         if (!state.businessContent.has(business.id)) state.businessContent.set(business.id, defaultBusinessContent(business));
         user.businessId = business.id;
       }
@@ -249,6 +310,45 @@ export const createMemoryStore = async () => {
       const session = state.sessions.get(id);
       if (session) session.revokedAt = now();
     },
+    async listCategories() {
+      return state.categories.map((category) => ({ ...category, businessCount: state.businesses.filter((business) => business.categoryId === category.id || business.category === category.name).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + [...(content.photos || []), ...(content.menuItems || [])].filter((item) => item.categoryId === category.id).length, 0) }));
+    },
+    async createCategory({ name }) {
+      const cleanName = name.trim();
+      if (state.categories.some((category) => category.name.localeCompare(cleanName, 'es', { sensitivity: 'base' }) === 0)) throw new Error('CATEGORY_EXISTS');
+      const baseId = categorySlug(cleanName) || `categoria-${state.categories.length + 1}`;
+      let id = baseId;
+      let suffix = 2;
+      while (state.categories.some((category) => category.id === id)) id = `${baseId}-${suffix++}`;
+      const category = { id, name: cleanName, sortOrder: Math.max(0, ...state.categories.map((item) => Number(item.sortOrder) || 0)) + 1 };
+      state.categories.push(category);
+      return { ...category, businessCount: 0, productCount: 0 };
+    },
+    async updateCategory({ categoryId, name }) {
+      const category = state.categories.find((item) => item.id === categoryId);
+      if (!category) throw new Error('CATEGORY_NOT_FOUND');
+      const cleanName = name.trim();
+      if (state.categories.some((item) => item.id !== categoryId && item.name.localeCompare(cleanName, 'es', { sensitivity: 'base' }) === 0)) throw new Error('CATEGORY_EXISTS');
+      const previousName = category.name;
+      category.name = cleanName;
+      state.businesses.forEach((business) => {
+        if (business.categoryId === categoryId || business.category === previousName) {
+          business.categoryId = categoryId;
+          business.category = cleanName;
+        }
+      });
+      return { ...category, businessCount: state.businesses.filter((business) => business.categoryId === categoryId || business.category === cleanName).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + [...(content.photos || []), ...(content.menuItems || [])].filter((item) => item.categoryId === categoryId).length, 0) };
+    },
+    async deleteCategory({ categoryId }) {
+      const index = state.categories.findIndex((item) => item.id === categoryId);
+      if (index < 0) throw new Error('CATEGORY_NOT_FOUND');
+      const category = state.categories[index];
+      const businessCount = state.businesses.filter((business) => business.categoryId === categoryId || business.category === category.name).length;
+      const productCount = [...state.businessContent.values()].reduce((count, content) => count + [...(content.photos || []), ...(content.menuItems || [])].filter((item) => item.categoryId === categoryId).length, 0);
+      if (businessCount || productCount) throw new Error('CATEGORY_IN_USE');
+      state.categories.splice(index, 1);
+      return { id: categoryId };
+    },
     async listBusinesses(userId = null) {
       return state.businesses.map((business) => {
         const ratings = [...state.ratings.values()].filter((rating) => rating.businessId === business.id);
@@ -272,11 +372,14 @@ export const createMemoryStore = async () => {
     },
     async createBusiness({ name, category, detail, address = '', phone = '' }) {
       const cleanName = name.trim();
-      const cleanCategory = category.trim();
+      const requestedCategory = category.trim();
+      const categoryRecord = state.categories.find((item) => item.id === requestedCategory || item.name.localeCompare(requestedCategory, 'es', { sensitivity: 'base' }) === 0);
+      if (!categoryRecord) throw new Error('CATEGORY_NOT_FOUND');
+      const cleanCategory = categoryRecord.name;
       const cleanDetail = detail.trim();
       const cleanAddress = address.trim();
       const business = {
-        id: newId(), name: cleanName, title: cleanName, category: cleanCategory, categoryId: cleanCategory.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), detail: cleanDetail, description: cleanDetail, color: '#FFB703', action: 'Ver muro', address: cleanAddress, latitude: null, longitude: null, phone: phone.trim(), hours: 'Por definir', priceRange: '$', rating: 0, ratingCount: 0, photoUrl: null, videoUrl: null, media: [], location: { address: cleanAddress, latitude: null, longitude: null }, promo: { title: 'Nuevo negocio', body: 'Completa la presentación de tu negocio.', priceText: 'Consultar' }, sortOrder: state.businesses.length + 1,
+        id: newId(), name: cleanName, title: cleanName, category: cleanCategory, categoryId: categoryRecord.id, detail: cleanDetail, description: cleanDetail, color: '#FFB703', action: 'Ver muro', address: cleanAddress, latitude: null, longitude: null, phone: phone.trim(), hours: 'Por definir', priceRange: '$', rating: 0, ratingCount: 0, photoUrl: null, videoUrl: null, media: [], location: { address: cleanAddress, latitude: null, longitude: null }, promo: { title: 'Nuevo negocio', body: 'Completa la presentación de tu negocio.', priceText: 'Consultar' }, sortOrder: state.businesses.length + 1,
       };
       state.businesses.unshift(business);
       return business;
@@ -323,7 +426,9 @@ export const createMemoryStore = async () => {
       const mode = contentModeForPlan(plan, subscription.contentMode);
       if (content.videos.length > plan.maxVideos || (mode === 'PHOTOS' && content.photos.length > plan.maxPhotos) || (mode === 'MENU' && content.menuItems.length > plan.maxMenuItems)) throw new Error('CONTENT_LIMIT_EXCEEDED');
       business.title = content.title; business.name = content.title; business.slogan = content.slogan; business.description = content.description; business.detail = content.description; business.address = content.address; business.phone = content.phone; business.hours = content.hours; business.priceRange = content.priceRange; business.photoUrl = content.bannerUrl || business.photoUrl;
-      const normalized = { ...content, bannerLabel: content.bannerLabel || 'Presentación del negocio', bannerUrl: business.photoUrl || '', photos: content.photos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })), videos: content.videos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })), menuItems: content.menuItems.map((item, index) => ({ id: item.id || newId(), label: item.label || '', name: item.name, description: item.description || '', priceText: item.priceText || '', sortOrder: index + 1 })) };
+      const defaultCategoryId = business.categoryId || state.categories.find((category) => category.name === business.category)?.id || state.categories[0]?.id || '';
+      const resolveCategory = (value) => { const candidate = state.categories.find((category) => category.id === value || category.name === value); if (value && !candidate) throw new Error('CATEGORY_NOT_FOUND'); return candidate || state.categories.find((category) => category.id === defaultCategoryId); };
+      const normalized = { ...content, bannerLabel: content.bannerLabel || 'Presentación del negocio', bannerUrl: business.photoUrl || '', photos: content.photos.map((item, index) => { const category = resolveCategory(item.categoryId); return { id: item.id || newId(), url: item.url, label: item.label || '', categoryId: category?.id || '', categoryName: category?.name || '', title: item.title, text: item.text || '', sortOrder: index + 1 }; }), videos: content.videos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })), menuItems: content.menuItems.map((item, index) => { const category = resolveCategory(item.categoryId); return { id: item.id || newId(), label: item.label || '', categoryId: category?.id || '', categoryName: category?.name || '', name: item.name, description: item.description || '', priceText: item.priceText || '', sortOrder: index + 1 }; }) };
       business.videoUrl = normalized.videos[0]?.url || business.videoUrl || null;
       state.businessContent.set(business.id, normalized);
       return this.businessDashboard(userId);
@@ -424,15 +529,59 @@ export const createMemoryStore = async () => {
         internetPlans: state.plans,
         businessPlans: state.businessPlans,
         promoPlans: state.promoPlans,
+        categories: await this.listCategories(),
         salesAnalytics,
         operations: state.adminOperations.slice(0, 12).map((operation) => ({ ...operation, status: operationStatus(operation) })),
       };
     },
-    async listMessages(userId) { return state.messages.filter((message) => message.senderId === userId || message.recipientId === userId); },
+    async listMessages(userId) {
+      const currentUser = state.users.get(userId);
+      const administrationIds = new Set([...state.users.values()].filter((user) => isAdministrationRole(user.role)).map((user) => user.id));
+      return state.messages.filter((message) => {
+        const belongsToAdministration = administrationIds.has(message.senderId) || administrationIds.has(message.recipientId);
+        if (isAdministrationRole(currentUser?.role) && belongsToAdministration) return true;
+        if (message.senderId !== userId && message.recipientId !== userId) return false;
+        const contactId = message.senderId === userId ? message.recipientId : message.senderId;
+        const hiddenAt = state.messageThreadHides.get(messageThreadKey(userId, contactId));
+        return !hiddenAt || message.createdAt > hiddenAt;
+      }).map((message) => ({ ...message, senderRole: state.users.get(message.senderId)?.role || null, recipientRole: state.users.get(message.recipientId)?.role || null }));
+    },
+    async unreadMessageCount(userId) { return (await this.unreadMessageSummary(userId)).unreadCount; },
+    async unreadMessageSummary(userId) {
+      const currentUser = state.users.get(userId);
+      const administrationIds = new Set([...state.users.values()].filter((user) => isAdministrationRole(user.role)).map((user) => user.id));
+      const unreadByContact = {};
+      for (const message of state.messages) {
+        const isSharedAdministrationMessage = isAdministrationRole(currentUser?.role) && administrationIds.has(message.recipientId) && !administrationIds.has(message.senderId);
+        const isDirectIncomingAdministrationMessage = isAdministrationRole(currentUser?.role) && message.recipientId === userId && administrationIds.has(message.senderId) && message.senderId !== userId;
+        if (isAdministrationRole(currentUser?.role) ? message.senderId === userId || !(isSharedAdministrationMessage || isDirectIncomingAdministrationMessage) : message.recipientId !== userId) continue;
+        const readAt = state.messageThreadReads.get(messageThreadKey(userId, message.senderId));
+        if (!readAt || message.createdAt > readAt) unreadByContact[message.senderId] = (unreadByContact[message.senderId] || 0) + 1;
+      }
+      return { unreadCount: Object.values(unreadByContact).reduce((total, count) => total + count, 0), unreadByContact };
+    },
+    async markMessageThreadRead(userId, contactId) {
+      if (!state.users.has(contactId)) throw new Error('USER_NOT_FOUND');
+      state.messageThreadReads.set(messageThreadKey(userId, contactId), now());
+    },
+    async getMessageCallCapability(userId, recipientId) { return messageCallCapability(state, userId, recipientId); },
     async createMessage({ senderId, recipientId, body }) {
+      if (!state.users.has(recipientId)) throw new Error('USER_NOT_FOUND');
       const message = { id: newId(), senderId, recipientId, body: body.trim(), createdAt: now() };
       state.messages.push(message);
+      state.messageThreadHides.delete(messageThreadKey(senderId, recipientId));
+      state.messageThreadHides.delete(messageThreadKey(recipientId, senderId));
       return message;
+    },
+    async hideMessageThread(userId, contactId) {
+      const contact = state.users.get(contactId);
+      if (!contact) throw new Error('USER_NOT_FOUND');
+      if (['ADMIN', 'SUPERADMIN'].includes(contact.role)) throw new Error('THREAD_NOT_DELETABLE');
+      state.messages = state.messages.filter((message) => !((message.senderId === userId && message.recipientId === contactId) || (message.senderId === contactId && message.recipientId === userId)));
+      state.messageThreadHides.delete(messageThreadKey(userId, contactId));
+      state.messageThreadHides.delete(messageThreadKey(contactId, userId));
+      state.messageThreadReads.delete(messageThreadKey(userId, contactId));
+      state.messageThreadReads.delete(messageThreadKey(contactId, userId));
     },
     async summary() { return { activeSessions: [...state.sessions.values()].filter((session) => !session.revokedAt).length, users: state.users.size, businesses: state.businesses.length, issuedCodes: state.codes.size }; },
   };
@@ -440,9 +589,9 @@ export const createMemoryStore = async () => {
   for (const user of allSeedUsers()) {
     if (!await store.findUserByEmail(user.email)) await store.createUser(user);
   }
-  for (const [index, demoUser] of businessPlanDemoUsers.entries()) {
+  for (const demoUser of businessPlanDemoUsers) {
     const user = await store.findUserByEmail(demoUser.email);
-    const business = state.businesses[index];
+    const business = state.businesses.find((item) => item.id === demoUser.businessId);
     if (user && business) { state.businessOwners.set(user.id, business.id); state.businessContent.set(business.id, defaultBusinessContent(business)); }
   }
   for (const rating of createSeedRatings(state.businesses)) {
@@ -459,4 +608,4 @@ export const createMemoryStore = async () => {
   return store;
 };
 
-const publicUser = ({ id, name, email, avatar, avatarUrl, role, businessId, acceptedLegalAt, createdAt }) => ({ id, name, email, avatar: avatar || name.slice(0, 1).toUpperCase(), ...(avatarUrl ? { avatarUrl } : {}), role, ...(businessId ? { businessId } : {}), acceptedLegalAt, createdAt });
+const publicUser = ({ id, name, email, contactCode, avatar, avatarUrl, role, businessId, acceptedLegalAt, createdAt }) => ({ id, name, email, contactCode, avatar: avatar || name.slice(0, 1).toUpperCase(), ...(avatarUrl ? { avatarUrl } : {}), role, ...(businessId ? { businessId } : {}), acceptedLegalAt, createdAt });

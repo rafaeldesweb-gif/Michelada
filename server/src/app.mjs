@@ -1,4 +1,5 @@
 import express from 'express';
+import QRCode from 'qrcode';
 import cors from 'cors';
 import helmet from 'helmet';
 import path from 'node:path';
@@ -26,6 +27,11 @@ const profileSchema = z.object({
   newPassword: z.string().min(8).max(128).optional().or(z.literal('')),
 }).refine((data) => Boolean(data.currentPassword) === Boolean(data.newPassword), { message: 'Para cambiar la contraseña debes indicar la actual y la nueva', path: ['newPassword'] });
 const messageSchema = z.object({ recipientId: z.string().min(1), body: z.string().trim().min(1).max(2000) });
+const messagePayloadPrefix = '__MICHELADA_MESSAGE__';
+const parseInternalMessagePayload = (body) => {
+  if (!body.startsWith(messagePayloadPrefix)) return null;
+  try { const payload = JSON.parse(body.slice(messagePayloadPrefix.length)); return payload && typeof payload === 'object' ? payload : null; } catch { return null; }
+};
 const ratingSchema = z.object({ score: z.number().int().min(1).max(5) });
 const redeemSchema = z.object({ code: z.string().trim().min(4).max(32) });
 const paymentMethodSchema = z.enum(['CASH', 'CARD', 'TRANSFER']);
@@ -35,6 +41,7 @@ const paypalCaptureSchema = z.object({ orderId: z.string().min(1).max(120) });
 const suspendSchema = z.object({ userId: z.string().min(1).max(80) });
 const bandwidthSchema = z.object({ userId: z.string().min(1).max(80), planId: z.string().min(1).max(40) });
 const createBusinessSchema = z.object({ name: z.string().trim().min(2).max(120), category: z.string().trim().min(2).max(60), detail: z.string().trim().min(2).max(180), address: z.string().trim().max(240).optional().or(z.literal('')), phone: z.string().trim().max(40).optional().or(z.literal('')) });
+const categorySchema = z.object({ name: z.string().trim().min(2).max(80) });
 const businessSaleSchema = z.object({ businessId: z.string().min(1).max(80), planId: z.string().min(1).max(40), contentMode: z.enum(['PHOTOS', 'MENU']).optional(), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
 const addonSaleSchema = z.object({ businessId: z.string().min(1).max(80), addonType: z.enum(['PROMO_VIDEO', 'BANNER']), quantity: z.number().int().min(1).max(50), durationDays: z.number().int().min(1).max(3650).default(30), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
 const internetPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), priceUsdCents: z.number().int().min(0).max(100000000), durationHours: z.number().int().min(1).max(87600), megabytes: z.number().int().min(1).max(100000000000), bandwidthMbps: z.number().positive().max(100000).optional().default(10) });
@@ -56,10 +63,11 @@ const routerSettingsSchema = z.object({
 });
 const officeExpenseUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().max(240), amountCents: z.number().int().min(0).max(100000000), isRecurring: z.boolean().default(false), periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')), periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')) }).refine((data) => !data.periodStart || !data.periodEnd || data.periodStart <= data.periodEnd, { message: 'El inicio del período no puede ser posterior al final', path: ['periodEnd'] });
 const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', 'SUPERADMIN']), planId: z.enum(['basico', 'impulso', 'bisness', 'vip', 'elite']).optional() });
-const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
-const businessMenuItemSchema = z.object({ label: z.string().trim().max(80).optional().or(z.literal('')), name: z.string().trim().max(120), description: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
+const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), categoryId: z.string().trim().max(40).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
+const businessMenuItemSchema = z.object({ label: z.string().trim().max(80).optional().or(z.literal('')), categoryId: z.string().trim().max(40).optional().or(z.literal('')), name: z.string().trim().max(120), description: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
 const businessContentSchema = z.object({ title: z.string().trim().min(2).max(160), bannerLabel: z.string().trim().max(80).optional().or(z.literal('')), slogan: z.string().trim().max(120), description: z.string().trim().max(500), address: z.string().trim().max(240), phone: z.string().trim().max(40), hours: z.string().trim().max(100), priceRange: z.string().trim().max(10), bannerUrl: z.string().trim().max(500).optional().or(z.literal('')), photos: z.array(businessContentItemSchema).max(50).default([]), videos: z.array(businessContentItemSchema).max(10).default([]), menuItems: z.array(businessMenuItemSchema).max(50).default([]) });
 const avatarMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' });
+const messageMediaMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/wav': 'wav' });
 const avatarHasValidSignature = (buffer, mimeType) => {
   if (mimeType === 'image/jpeg') return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
   if (mimeType === 'image/png') return buffer.length >= 8 && Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).equals(buffer.subarray(0, 8));
@@ -169,6 +177,11 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   });
 
   app.get('/api/auth/me', authenticate, async (req, res) => res.json({ user: publicUser(req.auth.user), session: { id: req.auth.session.id, lastSeenAt: req.auth.session.lastSeenAt } }));
+  app.get('/api/auth/contact-qr', authenticate, async (req, res) => {
+    const payload = `michelada://contact/${req.auth.user.contactCode}`;
+    const dataUrl = await QRCode.toDataURL(payload, { width: 240, margin: 1, errorCorrectionLevel: 'M', color: { dark: '#09283f', light: '#ffffff' } });
+    return res.json({ contactCode: req.auth.user.contactCode, payload, dataUrl });
+  });
   app.post('/api/auth/avatar/upload', authenticate, express.raw({ type: 'image/*', limit: '5mb' }), async (req, res) => {
     const mimeType = req.get('content-type')?.split(';')[0].trim();
     const extension = avatarMimeTypes[mimeType];
@@ -186,6 +199,20 @@ export const createApp = ({ store, paypal = null, router = null }) => {
       return sendError(res, 500, 'AVATAR_UPLOAD_FAILED', 'No se pudo guardar el avatar');
     }
   });
+  app.post('/api/messages/media/upload', authenticate, express.raw({ type: '*/*', limit: '25mb' }), async (req, res) => {
+    const mimeType = req.get('content-type')?.split(';')[0].trim();
+    const extension = messageMediaMimeTypes[mimeType];
+    if (!extension) return sendError(res, 400, 'INVALID_MESSAGE_MEDIA', 'Solo puedes enviar imágenes JPG, PNG, WEBP, GIF o audios WEBM, OGG, MP3, M4A o WAV');
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'EMPTY_MESSAGE_MEDIA', 'Selecciona un archivo para enviar');
+    const filename = `message-${randomUUID()}.${extension}`;
+    try {
+      await writeFile(path.join(uploadDirectory, filename), req.body, { flag: 'wx' });
+      return res.status(201).json({ url: `/uploads/${filename}`, mimeType, bytes: req.body.length });
+    } catch (error) {
+      await unlink(path.join(uploadDirectory, filename)).catch(() => {});
+      return sendError(res, 500, 'MESSAGE_MEDIA_UPLOAD_FAILED', 'No se pudo guardar el archivo');
+    }
+  });
   app.put('/api/auth/profile', authenticate, async (req, res) => {
     const parsed = profileSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_PROFILE', 'Revisa el nombre, el avatar y las claves indicadas');
@@ -200,7 +227,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   });
   app.get('/api/feed', async (req, res) => {
     const userId = await optionalUserId(req);
-    return res.json({ businesses: await store.listBusinesses(userId), topBusinesses: await store.listTopBusinesses(userId, 20), stories: await store.listStories(), plans: await store.listPlans(), businessPlans: await store.listBusinessPlans() });
+    return res.json({ businesses: await store.listBusinesses(userId), topBusinesses: await store.listTopBusinesses(userId, 20), stories: await store.listStories(), categories: await store.listCategories(), plans: await store.listPlans(), businessPlans: await store.listBusinessPlans() });
   });
   app.get('/api/businesses', async (req, res) => {
     const userId = await optionalUserId(req);
@@ -252,6 +279,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
       if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Este perfil todavía no tiene un negocio asignado');
       if (error.message === 'BUSINESS_PLAN_REQUIRED') return sendError(res, 400, error.message, 'El negocio necesita un plan activo');
       if (error.message === 'CONTENT_LIMIT_EXCEEDED') return sendError(res, 400, error.message, 'El contenido supera los límites del plan asignado');
+      if (error.message === 'CATEGORY_NOT_FOUND') return sendError(res, 400, error.message, 'La categoría del producto ya no está disponible');
       throw error;
     }
   });
@@ -294,11 +322,35 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     } catch (error) { console.error('[paypal webhook]', error.message); return sendError(res, 502, 'PAYPAL_WEBHOOK_FAILED', 'No se pudo verificar el webhook'); }
   });
 
+  app.get('/api/messages/contacts', authenticate, async (req, res) => res.json({ contacts: await store.listMessageContacts(req.auth.user.id) }));
+  app.get('/api/messages/contacts/directory', authenticate, async (req, res) => res.json({ contacts: await store.listMessageDirectoryContacts(req.auth.user.id, String(req.query.q || '').slice(0, 80)) }));
+  app.get('/api/messages/capabilities', authenticate, async (req, res) => {
+    const recipientId = String(req.query.recipientId || '').trim();
+    if (!recipientId) return sendError(res, 400, 'RECIPIENT_REQUIRED', 'Selecciona un contacto');
+    return res.json(await store.getMessageCallCapability(req.auth.user.id, recipientId));
+  });
   app.get('/api/messages', authenticate, async (req, res) => res.json({ messages: await store.listMessages(req.auth.user.id) }));
+  app.get('/api/messages/unread', authenticate, async (req, res) => res.json(await store.unreadMessageSummary(req.auth.user.id)));
+  app.post('/api/messages/threads/:contactId/read', authenticate, async (req, res) => {
+    try { await store.markMessageThreadRead(req.auth.user.id, req.params.contactId); return res.status(204).send(); }
+    catch (error) { if (error.message === 'USER_NOT_FOUND') return sendError(res, 404, error.message, 'El contacto no existe'); throw error; }
+  });
+  app.delete('/api/messages/threads/:contactId', authenticate, async (req, res) => {
+    try { await store.hideMessageThread(req.auth.user.id, req.params.contactId); return res.status(204).send(); }
+    catch (error) { if (error.message === 'USER_NOT_FOUND') return sendError(res, 404, error.message, 'El contacto no existe'); if (error.message === 'THREAD_NOT_DELETABLE') return sendError(res, 400, error.message, 'El canal de Administración no se puede eliminar'); throw error; }
+  });
   app.post('/api/messages', authenticate, async (req, res) => {
     const parsed = messageSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_MESSAGE', 'El mensaje no puede estar vacío');
-    return res.status(201).json({ message: await store.createMessage({ senderId: req.auth.user.id, ...parsed.data }) });
+    try {
+      const payload = parseInternalMessagePayload(parsed.data.body);
+      if (['CALL_AUDIO', 'CALL_VIDEO'].includes(payload?.kind)) {
+        const capability = await store.getMessageCallCapability(req.auth.user.id, parsed.data.recipientId);
+        if (!capability.canCall) return sendError(res, 403, 'CALL_PLAN_REQUIRED', capability.message);
+      }
+      return res.status(201).json({ message: await store.createMessage({ senderId: req.auth.user.id, ...parsed.data }) });
+    }
+    catch (error) { if (error.message === 'USER_NOT_FOUND') return sendError(res, 404, error.message, 'El usuario destinatario no existe'); throw error; }
   });
 
   app.get('/api/admin/summary', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.summary()));
@@ -308,6 +360,31 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     return res.status(201).json({ code: await store.issueCode({ ...parsed.data, issuedBy: req.auth.user.id }) });
   });
   app.get('/api/admin/dashboard', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.adminDashboard()));
+  app.get('/api/admin/categories', authenticate, requireRole('SUPERADMIN'), async (_req, res) => res.json({ categories: await store.listCategories() }));
+  app.post('/api/admin/categories', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    const parsed = categorySchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_CATEGORY', 'Indica un nombre de categoría válido');
+    try { return res.status(201).json({ category: await store.createCategory(parsed.data) }); }
+    catch (error) { if (error.message === 'CATEGORY_EXISTS') return sendError(res, 409, error.message, 'Ya existe una categoría con ese nombre'); throw error; }
+  });
+  app.put('/api/admin/categories/:categoryId', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    const parsed = categorySchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_CATEGORY', 'Indica un nombre de categoría válido');
+    try { return res.json({ category: await store.updateCategory({ categoryId: req.params.categoryId, ...parsed.data }) }); }
+    catch (error) {
+      if (error.message === 'CATEGORY_NOT_FOUND') return sendError(res, 404, error.message, 'La categoría no existe');
+      if (error.message === 'CATEGORY_EXISTS') return sendError(res, 409, error.message, 'Ya existe una categoría con ese nombre');
+      throw error;
+    }
+  });
+  app.delete('/api/admin/categories/:categoryId', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    try { await store.deleteCategory({ categoryId: req.params.categoryId }); return res.status(204).end(); }
+    catch (error) {
+      if (error.message === 'CATEGORY_NOT_FOUND') return sendError(res, 404, error.message, 'La categoría no existe');
+      if (error.message === 'CATEGORY_IN_USE') return sendError(res, 409, error.message, 'No puedes eliminar una categoría que todavía tiene negocios o productos asignados');
+      throw error;
+    }
+  });
   app.put('/api/admin/network/settings', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
     const parsed = networkSettingsSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_NETWORK_SETTINGS', 'Indica una velocidad contratada válida');
@@ -363,7 +440,8 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   app.post('/api/admin/businesses', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
     const parsed = createBusinessSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_BUSINESS', 'Completa el nombre, la categoría y la actividad del negocio');
-    return res.status(201).json({ business: await store.createBusiness({ ...parsed.data, createdBy: req.auth.user.id }) });
+    try { return res.status(201).json({ business: await store.createBusiness({ ...parsed.data, createdBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'CATEGORY_NOT_FOUND') return sendError(res, 400, error.message, 'La categoría seleccionada ya no existe'); throw error; }
   });
   app.get('/api/admin/report', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
     const parsed = adminReportQuerySchema.safeParse(req.query);

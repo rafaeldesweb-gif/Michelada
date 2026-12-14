@@ -9,8 +9,9 @@ Implementado en esta base:
 - Estado visible de la red local 5 GHz.
 - Revista con categorías, historias y tarjetas de negocios.
 - Planes en USD y entrada de códigos de oficina.
-- Mensajería local de texto.
+- Mensajería local entre todos los usuarios, negocios, Administración y Superadmin, con bandeja de conversaciones iniciadas, directorio inicial de negocios registrados ordenados alfabéticamente, búsqueda de visitantes por nombre de usuario, QR de contacto personal, entrega diferida, texto, imágenes, notas de voz y solicitudes de llamada condicionadas por el plan activo. Los chats iniciados se conservan tras cerrar sesión y el usuario puede eliminar una conversación de su propia bandeja sin borrar el historial del destinatario. Administración se presenta como `Administración de Michelada`.
 - Selector de los perfiles Visitante, Negocio, Administrador y Superadmin.
+- La bandeja de mensajes marca los mensajes recibidos sin leer con color de alerta y contador; abrir el hilo los marca como leídos.
 - Vistas resumidas de capacidades de Negocio, Oficina y Centro de mando.
 - Identidad visual coral, turquesa, lima, dorado y arena.
 
