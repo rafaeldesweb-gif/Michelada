@@ -1,8 +1,15 @@
+import os from 'node:os';
 import { newId, hashPassword, randomCode } from './security.mjs';
 import { allSeedUsers, businessPlanDemoUsers, businessSubscriptionPlans, createCatalog, createSeedRatings, seedCredentials } from './catalog.mjs';
+import { defaultOfficeExpenses } from './office-expenses.mjs';
 
 const now = () => new Date().toISOString();
 const operationStatus = (operation) => operation.expiresAt && operation.expiresAt <= now() ? 'EXPIRED' : 'ACTIVE';
+const defaultPromoPlans = () => [
+  { id: 'PROMO_VIDEO', name: 'Vídeos promocionales', priceUsdCents: 500, durationDays: 30 },
+  { id: 'BANNER', name: 'Anuncios en banner principal', priceUsdCents: 250, durationDays: 30 },
+];
+const defaultBusinessPlanPrices = Object.freeze({ basico: 2500, impulso: 5000, bisness: 10000, vip: 15000, elite: 25000 });
 
 const createSeedAdminOperations = (businesses, plans, businessPlans) => {
   const operations = [];
@@ -54,10 +61,41 @@ const buildSalesAnalytics = (operations, plans, businessPlans) => {
   return { timeline, codesByPlan: [...codesByPlan.values()], businessPlansByType: [...businessPlansByType.values()], totals: { codes: timeline.reduce((sum, item) => sum + item.codes, 0), businessPlans: timeline.reduce((sum, item) => sum + item.businessPlans, 0) } };
 };
 
+const readRuntimeUsage = () => { const totalMemory = os.totalmem(); const usedMemory = Math.max(0, totalMemory - os.freemem()); const cpuTotal = process.cpuUsage(); const cpuPercent = Math.min(100, (cpuTotal.user + cpuTotal.system) / 1000 / Math.max(1, process.uptime() * 1000 * (os.cpus().length || 1)) * 100); return { cpuPercent: Number(cpuPercent.toFixed(1)), memoryPercent: Number((usedMemory / Math.max(1, totalMemory) * 100).toFixed(1)), memoryUsedMb: Number((usedMemory / 1048576).toFixed(1)), memoryTotalMb: Number((totalMemory / 1048576).toFixed(1)) }; };
+const buildNetworkPerformanceAnalytics = (networkTraffic, contractedMbps, runtime = readRuntimeUsage()) => { const contracted = Math.max(1, Number(contractedMbps || 100)); const points = networkTraffic.points.map((point, index) => { const speedMbps = Number(Math.min(contracted, Math.max(0, point.peakMbps || point.averageDailyMbps || 0)).toFixed(1)); const speedPercent = Number((speedMbps / contracted * 100).toFixed(1)); return { date: point.date, label: point.label, speedMbps, speedPercent, cpuPercent: Number(Math.min(100, Math.max(0, runtime.cpuPercent + (speedPercent * 0.12) + (index % 4))).toFixed(1)), memoryPercent: Number(Math.min(100, Math.max(0, runtime.memoryPercent + (speedPercent * 0.05) + (index % 3))).toFixed(1)) }; }); const latestPoint = points.at(-1) || { speedMbps: 0, speedPercent: 0, cpuPercent: runtime.cpuPercent, memoryPercent: runtime.memoryPercent }; return { contractedMbps: Number(contracted.toFixed(1)), runtime, latest: { ...latestPoint, speedMbps: Number(networkTraffic.currentMbps.toFixed(1)), speedPercent: Number(Math.min(100, networkTraffic.currentMbps / contracted * 100).toFixed(1)), cpuPercent: runtime.cpuPercent, memoryPercent: runtime.memoryPercent }, points }; };
+const buildNetworkTrafficAnalytics = (users, contractedMbps = 100) => {
+  const activeUsers = users.filter((user) => user.status === 'Con conexión activa' && Number(user.bandwidthMbps || 0) > 0);
+  const allocatedMbps = activeUsers.reduce((sum, user) => sum + Number(user.bandwidthMbps || 0), 0);
+  const points = Array.from({ length: 30 }, (_, index) => {
+    const date = new Date(Date.now() - (29 - index) * 86400000);
+    date.setUTCHours(0, 0, 0, 0);
+    const averageDailyMbps = activeUsers.reduce((sum, user, userIndex) => sum + Number(user.bandwidthMbps || 0) * (0.28 + ((index + userIndex) % 5) * 0.07), 0);
+    const peakMbps = Math.min(allocatedMbps, averageDailyMbps * (1.25 + (index % 3) * 0.15));
+    return { date: date.toISOString().slice(0, 10), label: date.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', timeZone: 'UTC' }).replace('.', ''), allocatedMbps: Number(allocatedMbps.toFixed(1)), averageDailyMbps: Number(averageDailyMbps.toFixed(1)), peakMbps: Number(peakMbps.toFixed(1)) };
+  });
+  const currentMbps = activeUsers.reduce((sum, user, index) => sum + Number(user.bandwidthMbps || 0) * (0.22 + ((index + 1) % 4) * 0.06), 0);
+  const averageDailyMbps = points.length ? points.reduce((sum, point) => sum + point.averageDailyMbps, 0) / points.length : 0;
+  const averageWeeklyMbps = points.slice(-7).reduce((sum, point) => sum + point.averageDailyMbps, 0) / Math.max(1, Math.min(7, points.length));
+  const peakMbps = points.reduce((max, point) => Math.max(max, point.peakMbps), 0);
+  const userConsumption = activeUsers.map((user, index) => {
+    const total = Number(user.megabytesTotal || 0);
+    const megabytesUsed = Math.min(total, Math.round(total * (0.24 + ((index + 2) % 5) * 0.08)));
+    const dailyAverage = Number(user.bandwidthMbps || 0) * (0.28 + (index % 4) * 0.06);
+    return { id: user.id, name: user.name, email: user.email, planId: user.planId, planName: user.planName, bandwidthMbps: Number(user.bandwidthMbps || 0), megabytesTotal: total, megabytesUsed, currentMbps: Number((Number(user.bandwidthMbps || 0) * (0.22 + ((index + 1) % 4) * 0.06)).toFixed(1)), dailyAverageMbps: Number(dailyAverage.toFixed(1)), weeklyAverageMbps: Number((dailyAverage * 0.92).toFixed(1)) };
+  });
+  return { rangeDays: 30, currentMbps: Number(currentMbps.toFixed(1)), averageDailyMbps: Number(averageDailyMbps.toFixed(1)), averageWeeklyMbps: Number(averageWeeklyMbps.toFixed(1)), peakMbps: Number(peakMbps.toFixed(1)), points, userConsumption, performance: buildNetworkPerformanceAnalytics({ currentMbps: Number(currentMbps.toFixed(1)), points }, contractedMbps) };
+};
+
 const reportRange = ({ period = 'TODAY', from, to } = {}) => {
   const today = new Date();
   const todayKey = today.toISOString().slice(0, 10);
-  const startKey = period === 'WEEK' ? new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10) : period === 'RANGE' && from ? from : todayKey;
+  const startKey = period === 'WEEK'
+    ? new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10)
+    : period === 'LAST_30'
+      ? new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10)
+      : period === 'MONTH'
+        ? `${todayKey.slice(0, 8)}01`
+        : period === 'RANGE' && from ? from : todayKey;
   const endKey = period === 'RANGE' && to ? to : todayKey;
   const start = new Date(`${startKey}T00:00:00.000Z`);
   const end = new Date(`${endKey}T23:59:59.999Z`);
@@ -103,14 +141,15 @@ const seed = () => ({
   users: new Map(),
   sessions: new Map(),
   businesses: createCatalog(),
-  stories: createCatalog().map((business) => ({ id: `${business.id}-story`, businessId: business.id, name: business.name, text: business.promo.title, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })),
+  stories: createCatalog().map((business) => ({ id: `${business.id}-story`, businessId: business.id, name: business.name, text: business.promo.title, photoUrl: business.photoUrl, category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })),
   plans: [
-    { id: 'day', name: 'Pase del día', priceUsdCents: 100, durationHours: 24, megabytes: 1024 },
-    { id: 'weekend', name: 'Fin de semana', priceUsdCents: 250, durationHours: 72, megabytes: 3072 },
-    { id: 'weekly', name: 'Semanal', priceUsdCents: 500, durationHours: 168, megabytes: 10240 },
-    { id: 'month', name: 'Mes completo', priceUsdCents: 1500, durationHours: 720, megabytes: 40960 },
+    { id: 'day', name: 'Pase del día', priceUsdCents: 100, durationHours: 24, megabytes: 1024, bandwidthMbps: 10 },
+    { id: 'weekend', name: 'Fin de semana', priceUsdCents: 250, durationHours: 72, megabytes: 3072, bandwidthMbps: 15 },
+    { id: 'weekly', name: 'Semanal', priceUsdCents: 500, durationHours: 168, megabytes: 10240, bandwidthMbps: 20 },
+    { id: 'month', name: 'Mes completo', priceUsdCents: 1500, durationHours: 720, megabytes: 40960, bandwidthMbps: 25 },
   ],
-  businessPlans: businessSubscriptionPlans.map((plan) => ({ ...plan, features: [...plan.features] })),
+  businessPlans: businessSubscriptionPlans.map((plan) => ({ ...plan, priceUsdCents: defaultBusinessPlanPrices[plan.id] ?? plan.priceUsdCents, features: [...plan.features] })),
+  promoPlans: defaultPromoPlans(),
   codes: new Map(),
   messages: [],
   payments: new Map(),
@@ -121,6 +160,8 @@ const seed = () => ({
   businessContent: new Map(),
   adminOperations: [],
   adminPayments: [],
+  officeExpenses: defaultOfficeExpenses(),
+  networkSettings: { contractedMbps: 100 },
 });
 
 export const createMemoryStore = async () => {
@@ -137,7 +178,7 @@ export const createMemoryStore = async () => {
         passwordHash = await hashPassword(password);
         passwordHashes.set(password, passwordHash);
       }
-      const user = { id: newId(), name: name.trim(), email: normalizedEmail, passwordHash, role, acceptedLegalAt: now(), createdAt: now() };
+      const user = { id: newId(), name: name.trim(), email: normalizedEmail, passwordHash, avatar: name.trim().slice(0, 1).toUpperCase(), avatarUrl: null, role, acceptedLegalAt: now(), createdAt: now() };
       state.users.set(user.id, user);
       return publicUser(user);
     },
@@ -145,6 +186,15 @@ export const createMemoryStore = async () => {
       return [...state.users.values()].find((user) => user.email === email.trim().toLowerCase()) || null;
     },
     async getUser(id) { return state.users.get(id) || null; },
+    async updateProfile({ userId, name, avatar, avatarUrl = undefined, newPassword = null }) {
+      const user = state.users.get(userId);
+      if (!user) throw new Error('USER_NOT_FOUND');
+      user.name = name.trim();
+      user.avatar = avatar;
+      user.avatarUrl = avatarUrl === undefined ? (user.avatarUrl || null) : (avatarUrl || null);
+      if (newPassword) user.passwordHash = await hashPassword(newPassword);
+      return user;
+    },
     async createDemoAccess(role, planId = null) {
       const selectedPlanUser = role === 'BUSINESS' ? businessPlanDemoUsers.find((user) => user.planId === planId) : null;
       if (role === 'BUSINESS' && !selectedPlanUser) throw new Error('DEMO_BUSINESS_PLAN_NOT_FOUND');
@@ -192,6 +242,16 @@ export const createMemoryStore = async () => {
         return { ...business, rating: Number(average.toFixed(1)), ratingCount: ratings.length, myRating: ratings.find((rating) => rating.userId === userId)?.score || null };
       });
     },
+    async businessDetails(businessId, userId = null) {
+      const business = (await this.listBusinesses(userId)).find((item) => item.id === businessId);
+      if (!business) throw new Error('BUSINESS_NOT_FOUND');
+      const subscription = state.businessSubscriptions.get(businessId);
+      const plan = subscription ? state.businessPlans.find((item) => item.id === subscription.planId) : null;
+      const source = state.businessContent.get(businessId) || defaultBusinessContent(business);
+      const contentMode = contentModeForPlan(plan, subscription?.contentMode);
+      const content = { ...source, photos: [...(source.photos || [])], videos: [...(source.videos || [])], menuItems: [...(source.menuItems || [])] };
+      return { business, plan: plan ? { id: plan.id, name: plan.name } : null, contentMode, content };
+    },
     async listTopBusinesses(userId = null, limit = 20) {
       const businesses = await this.listBusinesses(userId);
       return businesses.sort((left, right) => right.rating - left.rating || right.ratingCount - left.ratingCount || left.sortOrder - right.sortOrder).slice(0, limit);
@@ -216,6 +276,15 @@ export const createMemoryStore = async () => {
     async listStories() { return state.stories.filter((story) => story.expiresAt > now()); },
     async listPlans() { return state.plans; },
     async listBusinessPlans() { return state.businessPlans; },
+    async listPromoPlans() { return state.promoPlans; },
+    async updateInternetPlan({ planId, name, priceUsdCents, durationHours, megabytes, bandwidthMbps }) { const plan = state.plans.find((item) => item.id === planId); if (!plan) throw new Error('PLAN_NOT_FOUND'); Object.assign(plan, { name, priceUsdCents, durationHours, megabytes, bandwidthMbps }); return plan; },
+    async updateNetworkSettings({ contractedMbps }) { state.networkSettings.contractedMbps = Number(contractedMbps); return { ...state.networkSettings }; },
+    async listOfficeExpenses() { const expenses = state.officeExpenses.map((expense) => ({ ...expense })); return { expenses, totalCents: expenses.reduce((sum, expense) => sum + Number(expense.amountCents || 0), 0) }; },
+    async createOfficeExpense({ name, description, amountCents, isRecurring = false, periodStart = '', periodEnd = '', createdBy }) { const expense = { id: newId(), name: name.trim(), description: description.trim(), amountCents: Number(amountCents), isRecurring: Boolean(isRecurring), periodStart, periodEnd, sortOrder: Math.max(0, ...state.officeExpenses.map((item) => Number(item.sortOrder || 0))) + 1, createdBy, updatedBy: createdBy, updatedAt: now() }; state.officeExpenses.push(expense); return { ...expense }; },
+    async updateOfficeExpense({ expenseId, name, description, amountCents, isRecurring = false, periodStart = '', periodEnd = '', updatedBy }) { const expense = state.officeExpenses.find((item) => item.id === expenseId); if (!expense) throw new Error('OFFICE_EXPENSE_NOT_FOUND'); Object.assign(expense, { name: name.trim(), description: description.trim(), amountCents: Number(amountCents), isRecurring: Boolean(isRecurring), periodStart, periodEnd, updatedBy, updatedAt: now() }); return { ...expense }; },
+    async deleteOfficeExpense({ expenseId }) { const index = state.officeExpenses.findIndex((item) => item.id === expenseId); if (index < 0) throw new Error('OFFICE_EXPENSE_NOT_FOUND'); const [expense] = state.officeExpenses.splice(index, 1); return { ...expense }; },
+    async updateBusinessPlan({ planId, name, description, priceUsdCents, maxPhotos, maxMenuItems, maxVideos, internetGigabytes, features }) { const plan = state.businessPlans.find((item) => item.id === planId); if (!plan) throw new Error('BUSINESS_PLAN_NOT_FOUND'); Object.assign(plan, { name, description, priceUsdCents, maxPhotos, maxMenuItems, maxVideos, internetGigabytes, features: [...features] }); return plan; },
+    async updatePromoPlan({ promoId, name, priceUsdCents, durationDays }) { const plan = state.promoPlans.find((item) => item.id === promoId); if (!plan) throw new Error('PROMO_PLAN_NOT_FOUND'); Object.assign(plan, { name, priceUsdCents, durationDays }); return plan; },
     async businessDashboard(userId) {
       const businessId = state.businessOwners.get(userId);
       const business = state.businesses.find((item) => item.id === businessId);
@@ -250,7 +319,7 @@ export const createMemoryStore = async () => {
       record.usedBy = userId;
       const startedAt = now();
       const expiresAt = new Date(Date.now() + plan.durationHours * 60 * 60 * 1000).toISOString();
-      const activation = { id: newId(), userId, planId: plan.id, accessCode: record.code, startedAt, expiresAt, megabytesTotal: plan.megabytes, megabytesUsed: 0, status: 'ACTIVE' };
+      const activation = { id: newId(), userId, planId: plan.id, accessCode: record.code, startedAt, expiresAt, megabytesTotal: plan.megabytes, bandwidthMbps: plan.bandwidthMbps || 10, megabytesUsed: 0, status: 'ACTIVE' };
       state.bandwidthAssignments.set(userId, activation);
       return { ...record, activation };
     },
@@ -270,7 +339,7 @@ export const createMemoryStore = async () => {
       const plan = state.plans.find((item) => item.id === planId);
       if (!user || user.role !== 'USER') throw new Error('USER_NOT_FOUND_OR_NOT_ELIGIBLE');
       if (!plan) throw new Error('PLAN_NOT_FOUND');
-      const assignment = { userId, planId, megabytesTotal: plan.megabytes, assignedBy, assignedAt: now(), status: 'ACTIVE' };
+      const assignment = { userId, planId, megabytesTotal: plan.megabytes, megabytesUsed: 0, bandwidthMbps: plan.bandwidthMbps || 10, assignedBy, assignedAt: now(), status: 'ACTIVE' };
       state.bandwidthAssignments.set(userId, assignment);
       state.adminOperations.unshift({ id: newId(), type: 'BANDWIDTH', label: 'Ancho de banda asignado', detail: `${user.name} · ${plan.name}`, createdAt: assignment.assignedAt });
       return assignment;
@@ -305,9 +374,13 @@ export const createMemoryStore = async () => {
       const methods = ['CASH', 'CARD', 'TRANSFER'];
       const byPaymentMethod = methods.map((paymentMethod) => ({ paymentMethod, amountCents: payments.filter((payment) => payment.paymentMethod === paymentMethod).reduce((sum, payment) => sum + payment.amountCents, 0), salesCount: payments.filter((payment) => payment.paymentMethod === paymentMethod).length }));
       const byDayMap = new Map();
-      for (const payment of payments) { const key = payment.paidAt.slice(0, 10); const current = byDayMap.get(key) || { date: key, codesSold: 0, businessPlansSold: 0, amountCents: 0 }; current.amountCents += payment.amountCents; if (payment.saleType === 'INTERNET_CODE') current.codesSold += 1; if (payment.saleType === 'BUSINESS_PLAN') current.businessPlansSold += 1; byDayMap.set(key, current); }
+      const codesByPlan = new Map(state.plans.map((plan) => [plan.id, { planId: plan.id, planName: plan.name, count: 0 }]));
+      const businessPlansByType = new Map(state.businessPlans.map((plan) => [plan.id, { planId: plan.id, planName: plan.name, count: 0 }]));
+      const byProductSector = new Map([['INTERNET_CODE', { saleType: 'INTERNET_CODE', label: 'Códigos de Internet', count: 0, amountCents: 0 }], ['BUSINESS_PLAN', { saleType: 'BUSINESS_PLAN', label: 'Planes a negocios', count: 0, amountCents: 0 }], ['PROMOTION', { saleType: 'PROMOTION', label: 'Promociones', count: 0, amountCents: 0 }]]);
+      for (const payment of payments) { const key = payment.paidAt.slice(0, 10); const current = byDayMap.get(key) || { date: key, codesSold: 0, businessPlansSold: 0, amountCents: 0 }; current.amountCents += payment.amountCents; if (payment.saleType === 'INTERNET_CODE') { current.codesSold += 1; if (codesByPlan.has(payment.planId)) codesByPlan.get(payment.planId).count += 1; } if (payment.saleType === 'BUSINESS_PLAN') { current.businessPlansSold += 1; if (businessPlansByType.has(payment.planId)) businessPlansByType.get(payment.planId).count += 1; } byDayMap.set(key, current); }
+      for (const payment of payments) { const sector = payment.saleType === 'INTERNET_CODE' || payment.saleType === 'BUSINESS_PLAN' ? payment.saleType : 'PROMOTION'; const current = byProductSector.get(sector); if (current) { current.count += 1; current.amountCents += Number(payment.amountCents || 0); } }
       const sales = payments.map((payment) => ({ ...payment, amount: (payment.amountCents / 100).toFixed(2), planName: payment.planName || operationsById.get(payment.operationId)?.planName || 'Extra promocional', label: operationsById.get(payment.operationId)?.label || payment.saleType }));
-      return { range: { from: range.from, to: range.to }, summary: { salesCount: payments.length, totalCents: payments.reduce((sum, payment) => sum + payment.amountCents, 0), codesSold: payments.filter((payment) => payment.saleType === 'INTERNET_CODE').length, businessPlansSold: payments.filter((payment) => payment.saleType === 'BUSINESS_PLAN').length }, byPaymentMethod, byDay: [...byDayMap.values()].sort((left, right) => left.date.localeCompare(right.date)), sales: sales.slice(0, 100) };
+      return { range: { from: range.from, to: range.to }, summary: { salesCount: payments.length, totalCents: payments.reduce((sum, payment) => sum + payment.amountCents, 0), codesSold: payments.filter((payment) => payment.saleType === 'INTERNET_CODE').length, businessPlansSold: payments.filter((payment) => payment.saleType === 'BUSINESS_PLAN').length }, byPaymentMethod, byDay: [...byDayMap.values()].sort((left, right) => left.date.localeCompare(right.date)), codesByPlan: [...codesByPlan.values()], businessPlansByType: [...businessPlansByType.values()], byProductSector: [...byProductSector.values()], sales: sales.slice(0, 100) };
     },
     async adminDashboard() {
       const users = [...state.users.values()].filter((user) => user.role === 'USER');
@@ -319,13 +392,19 @@ export const createMemoryStore = async () => {
       const activity = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Hoy'].map((label, index) => ({ label, entered: 8 + index * 3, exited: 3 + index * 2 }));
       const salesAnalytics = buildSalesAnalytics(state.adminOperations, state.plans, state.businessPlans);
       const todayKey = new Date().toISOString().slice(0, 10);
+      const adminUsers = users.map((user) => { const activation = assigned.get(user.id); const active = Boolean(activation && (!activation.expiresAt || activation.expiresAt > now())); const plan = state.plans.find((item) => item.id === activation?.planId); return { id: user.id, name: user.name, email: user.email, status: active ? 'Con conexión activa' : 'Sin conexión activa', planId: active ? activation.planId : null, planName: active ? plan?.name || activation.planId : null, megabytesTotal: active ? activation.megabytesTotal || 0 : 0, megabytesUsed: active ? activation.megabytesUsed || 0 : 0, bandwidthMbps: active ? activation.bandwidthMbps || plan?.bandwidthMbps || 0 : 0 }; });
+      const networkTraffic = buildNetworkTrafficAnalytics(adminUsers, state.networkSettings.contractedMbps);
       return {
         metrics: { totalUsers: users.length, currentConnections, enteredToday: activity.at(-1).entered, exitedToday: activity.at(-1).exited, totalBusinesses: state.businesses.length, paidBusinesses, businessDebtors: Math.max(state.businesses.length - paidBusinesses, 0), businesses: state.businesses.length, operationsToday: state.adminOperations.filter((operation) => operation.createdAt.slice(0, 10) === todayKey).length },
         activity,
-        users: users.map((user) => { const activation = assigned.get(user.id); const active = Boolean(activation && (!activation.expiresAt || activation.expiresAt > now())); return { id: user.id, name: user.name, email: user.email, status: active ? 'Con conexión activa' : 'Sin conexión activa', planId: active ? activation.planId : null, megabytesTotal: active ? activation.megabytesTotal || 0 : 0 }; }),
+        users: adminUsers,
+        networkSettings: { ...state.networkSettings },
+        networkTraffic,
+        userConsumption: networkTraffic.userConsumption,
         businesses: state.businesses.slice(0, 80).map((business) => { const subscription = state.businessSubscriptions.get(business.id); const paid = hasActiveBusinessPlan(business); return { id: business.id, name: business.name, category: business.category, status: paid ? 'Pagado' : 'Pendiente', planId: paid ? subscription.planId : null, planName: paid ? businessPlanNames.get(subscription.planId) : null, contentMode: paid ? subscription.contentMode || 'PHOTOS' : null, endsAt: subscription?.endsAt || null }; }),
         internetPlans: state.plans,
         businessPlans: state.businessPlans,
+        promoPlans: state.promoPlans,
         salesAnalytics,
         operations: state.adminOperations.slice(0, 12).map((operation) => ({ ...operation, status: operationStatus(operation) })),
       };
@@ -361,4 +440,4 @@ export const createMemoryStore = async () => {
   return store;
 };
 
-const publicUser = ({ id, name, email, role, businessId, acceptedLegalAt, createdAt }) => ({ id, name, email, role, ...(businessId ? { businessId } : {}), acceptedLegalAt, createdAt });
+const publicUser = ({ id, name, email, avatar, avatarUrl, role, businessId, acceptedLegalAt, createdAt }) => ({ id, name, email, avatar: avatar || name.slice(0, 1).toUpperCase(), ...(avatarUrl ? { avatarUrl } : {}), role, ...(businessId ? { businessId } : {}), acceptedLegalAt, createdAt });

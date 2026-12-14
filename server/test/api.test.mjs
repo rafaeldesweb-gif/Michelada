@@ -60,6 +60,26 @@ test('business dashboard follows the assigned plan and saves photos or menu cont
   assert.equal(updated.content.menuItems[0].name, 'Hamburguesa Caribe');
 }));
 
+test('public business detail selects catalog or menu presentation', async () => withServer(async (base) => {
+  const feed = await (await fetch(`${base}/api/feed`)).json();
+  const catalog = await fetch(`${base}/api/businesses/${feed.businesses[0].id}`);
+  assert.equal(catalog.status, 200);
+  const catalogData = await catalog.json();
+  assert.equal(catalogData.contentMode, 'PHOTOS');
+  assert.ok(catalogData.content.bannerUrl);
+  assert.ok(Array.isArray(catalogData.content.photos));
+
+  const menu = await fetch(`${base}/api/businesses/${feed.businesses[3].id}`);
+  assert.equal(menu.status, 200);
+  const menuData = await menu.json();
+  assert.equal(menuData.contentMode, 'MENU');
+  assert.equal(menuData.plan.id, 'vip');
+  assert.ok(Array.isArray(menuData.content.menuItems));
+
+  const missing = await fetch(`${base}/api/businesses/not-a-business`);
+  assert.equal(missing.status, 404);
+}));
+
 test('only business demo access requires a subscription plan', async () => withServer(async (base) => {
   for (const role of ['USER', 'ADMIN', 'SUPERADMIN']) {
     const response = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role }) });
@@ -79,11 +99,28 @@ test('administrator dashboard exposes office operations and protects bandwidth a
   const data = await dashboard.json();
   assert.ok(data.metrics.totalUsers >= 3);
   assert.ok(data.users.every((user) => user.status === 'Sin conexión activa' || user.status === 'Con conexión activa'));
+  assert.equal(data.networkTraffic.points.length, 30);
+  assert.ok(data.networkTraffic.points.every((point) => Number.isFinite(point.allocatedMbps) && Number.isFinite(point.averageDailyMbps) && Number.isFinite(point.peakMbps)));
+  assert.ok(Array.isArray(data.userConsumption));
   assert.ok(data.salesAnalytics.totals.codes > 0);
   assert.ok(data.salesAnalytics.totals.businessPlans > 0);
   assert.equal(data.salesAnalytics.timeline.length, 7);
   assert.equal(data.salesAnalytics.codesByPlan.length, data.internetPlans.length);
   assert.equal(data.salesAnalytics.businessPlansByType.length, data.businessPlans.length);
+  assert.equal(data.promoPlans.length, 2);
+  const internetPlanUpdate = await fetch(`${base}/api/admin/internet-plans/day`, { method: 'PUT', headers, body: JSON.stringify({ name: 'Pase del día Plus', priceUsdCents: 125, durationHours: 24, megabytes: 2048, bandwidthMbps: 12.5 }) });
+  assert.equal(internetPlanUpdate.status, 200);
+  assert.equal((await internetPlanUpdate.json()).plan.bandwidthMbps, 12.5);
+  const businessPlanUpdate = await fetch(`${base}/api/admin/business-plans/basico`, { method: 'PUT', headers, body: JSON.stringify({ name: 'Básico', description: 'La presencia esencial actualizada.', priceUsdCents: 3000, maxPhotos: 6, maxMenuItems: 0, maxVideos: 0, internetGigabytes: 0, features: ['6 fotos', 'Historias'] }) });
+  assert.equal(businessPlanUpdate.status, 200);
+  assert.equal((await businessPlanUpdate.json()).plan.priceUsdCents, 3000);
+  const promoPlanUpdate = await fetch(`${base}/api/admin/promo-plans/PROMO_VIDEO`, { method: 'PUT', headers, body: JSON.stringify({ name: 'Vídeos promocionales', priceUsdCents: 700, durationDays: 45 }) });
+  assert.equal(promoPlanUpdate.status, 200);
+  assert.equal((await promoPlanUpdate.json()).plan.durationDays, 45);
+  const configuredDashboard = await (await fetch(`${base}/api/admin/dashboard`, { headers })).json();
+  assert.equal(configuredDashboard.internetPlans.find((plan) => plan.id === 'day').megabytes, 2048);
+  assert.equal(configuredDashboard.businessPlans.find((plan) => plan.id === 'basico').maxPhotos, 6);
+  assert.equal(configuredDashboard.promoPlans.find((plan) => plan.id === 'PROMO_VIDEO').priceUsdCents, 700);
   assert.ok(data.businesses.some((business) => business.status === 'Pagado'));
   assert.ok(data.businesses.some((business) => business.status === 'Pendiente'));
   const createdBusiness = await fetch(`${base}/api/admin/businesses`, { method: 'POST', headers, body: JSON.stringify({ name: 'Café Nueva Ola', category: 'Desayunos', detail: 'Café, desayunos y jugos naturales.', address: 'Plaza Central, local 21', phone: '+58 412 555 9090' }) });
@@ -124,6 +161,28 @@ test('administrator dashboard exposes office operations and protects bandwidth a
   assert.ok(reportData.summary.businessPlansSold >= 1);
   assert.ok(reportData.summary.totalCents >= 2600);
   assert.ok(reportData.sales.some((sale) => sale.planName && sale.amountCents > 0));
+  const officeExpenses = await fetch(`${base}/api/admin/office-expenses`, { headers });
+  assert.equal(officeExpenses.status, 200);
+  const officeExpensesData = await officeExpenses.json();
+  assert.equal(officeExpensesData.expenses.length, 8);
+  const adminUpdateExpense = await fetch(`${base}/api/admin/office-expenses/electricity`, { method: 'PUT', headers, body: JSON.stringify({ name: 'Luz', description: 'Consumo eléctrico actualizado.', amountCents: 12500 }) });
+  assert.equal(adminUpdateExpense.status, 403);
+  const superadminAccess = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'SUPERADMIN' }) });
+  const { token: superadminToken } = await superadminAccess.json();
+  const superadminHeaders = { authorization: `Bearer ${superadminToken}`, 'content-type': 'application/json' };
+  const updatedExpense = await fetch(`${base}/api/admin/office-expenses/electricity`, { method: 'PUT', headers: superadminHeaders, body: JSON.stringify({ name: 'Luz', description: 'Consumo eléctrico actualizado.', amountCents: 12500, periodStart: '2026-12-01', periodEnd: '2026-12-31' }) });
+  assert.equal(updatedExpense.status, 200);
+  const updatedExpenseData = await updatedExpense.json();
+  assert.equal(updatedExpenseData.expense.amountCents, 12500);
+  assert.equal(updatedExpenseData.expense.periodStart, '2026-12-01');
+  assert.equal(updatedExpenseData.expense.periodEnd, '2026-12-31');
+  const createdExpense = await fetch(`${base}/api/admin/office-expenses`, { method: 'POST', headers: superadminHeaders, body: JSON.stringify({ name: 'Limpieza', description: 'Limpieza general de la oficina.', amountCents: 3500, periodStart: '2026-12-01', periodEnd: '2026-12-31' }) });
+  assert.equal(createdExpense.status, 201);
+  const createdExpenseData = await createdExpense.json();
+  assert.equal(createdExpenseData.expense.periodStart, '2026-12-01');
+  assert.equal(createdExpenseData.expense.periodEnd, '2026-12-31');
+  const deletedExpense = await fetch(`${base}/api/admin/office-expenses/${createdExpenseData.expense.id}`, { method: 'DELETE', headers: superadminHeaders });
+  assert.equal(deletedExpense.status, 200);
 }));
 
 test('register, login and authenticated feed work', async () => withServer(async (base) => {
@@ -138,6 +197,33 @@ test('register, login and authenticated feed work', async () => withServer(async
   assert.equal(feedData.businesses.length, 200);
   assert.equal(feedData.businesses[0].media.length, 2);
   assert.ok(feedData.businesses[0].location.address);
+}));
+
+test('authenticated profile updates name and avatar and protects password changes', async () => withServer(async (base) => {
+  const headers = { 'content-type': 'application/json' };
+  const registration = await fetch(`${base}/api/auth/register`, { method: 'POST', headers, body: JSON.stringify({ name: 'Perfil Local', email: 'profile@example.com', password: 'Inicial123!', acceptedLegal: true }) });
+  assert.equal(registration.status, 201);
+  const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers, body: JSON.stringify({ email: 'profile@example.com', password: 'Inicial123!', deviceId: 'profile-test' }) });
+  const { token } = await login.json();
+  const authHeaders = { ...headers, authorization: `Bearer ${token}` };
+  const avatarUpload = await fetch(`${base}/api/auth/avatar/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' }, body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) });
+  assert.equal(avatarUpload.status, 201);
+  const avatarUploadData = await avatarUpload.json();
+  assert.match(avatarUploadData.avatarUrl, /^\/uploads\/avatar-[a-f0-9-]+\.png$/);
+  assert.equal(avatarUploadData.user.avatarUrl, avatarUploadData.avatarUrl);
+  const profile = await fetch(`${base}/api/auth/profile`, { method: 'PUT', headers: authHeaders, body: JSON.stringify({ name: 'Perfil Editado', avatar: '☀', avatarUrl: avatarUploadData.avatarUrl, currentPassword: '', newPassword: '' }) });
+  assert.equal(profile.status, 200);
+  assert.equal((await profile.json()).user.name, 'Perfil Editado');
+  assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: authHeaders })).json()).user.avatar, '☀');
+  assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: authHeaders })).json()).user.avatarUrl, avatarUploadData.avatarUrl);
+  const rejectedPassword = await fetch(`${base}/api/auth/profile`, { method: 'PUT', headers: authHeaders, body: JSON.stringify({ name: 'Perfil Editado', avatar: '☀', avatarUrl: avatarUploadData.avatarUrl, currentPassword: 'Incorrecta123!', newPassword: 'NuevaClave123!' }) });
+  assert.equal(rejectedPassword.status, 401);
+  const changedPassword = await fetch(`${base}/api/auth/profile`, { method: 'PUT', headers: authHeaders, body: JSON.stringify({ name: 'Perfil Final', avatar: '✦', avatarUrl: avatarUploadData.avatarUrl, currentPassword: 'Inicial123!', newPassword: 'NuevaClave123!' }) });
+  assert.equal(changedPassword.status, 200);
+  const newLogin = await fetch(`${base}/api/auth/login`, { method: 'POST', headers, body: JSON.stringify({ email: 'profile@example.com', password: 'NuevaClave123!', deviceId: 'profile-test-new' }) });
+  assert.equal(newLogin.status, 200);
+  const oldLogin = await fetch(`${base}/api/auth/login`, { method: 'POST', headers, body: JSON.stringify({ email: 'profile@example.com', password: 'Inicial123!', deviceId: 'profile-test-old' }) });
+  assert.equal(oldLogin.status, 401);
 }));
 
 test('business subscription plans expose the requested limits', async () => withServer(async (base) => {

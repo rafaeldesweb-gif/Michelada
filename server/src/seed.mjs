@@ -28,7 +28,7 @@ const sqlFile = async (name) => fs.readFile(path.join(root, 'database', 'mysql',
 const userId = (email) => uuid(`user:${email}`);
 
 try {
-  for (const migration of ['001_michelada.sql', '002_michelada_community.sql', '003_michelada_demo_catalog.sql', '004_michelada_ratings.sql', '005_michelada_business_plans.sql', '006_michelada_internet_plans.sql', '007_michelada_admin_operations.sql', '008_michelada_admin_payments.sql', '009_business_content_editing.sql', '010_promo_video_expiration.sql']) {
+  for (const migration of ['001_michelada.sql', '002_michelada_community.sql', '003_michelada_demo_catalog.sql', '004_michelada_ratings.sql', '005_michelada_business_plans.sql', '006_michelada_internet_plans.sql', '007_michelada_admin_operations.sql', '008_michelada_admin_payments.sql', '009_business_content_editing.sql', '010_promo_video_expiration.sql', '011_business_content_labels.sql', '012_user_profile.sql', '013_admin_catalog_settings.sql', '014_network_settings.sql', '015_office_expenses.sql', '016_office_expense_period.sql']) {
     await connection.query(await sqlFile(migration));
   }
 

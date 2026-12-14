@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS network_settings (
+  id TINYINT UNSIGNED PRIMARY KEY,
+  contracted_mbps DECIMAL(10,2) UNSIGNED NOT NULL DEFAULT 100,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+INSERT INTO network_settings (id, contracted_mbps)
+VALUES (1, 100)
+ON DUPLICATE KEY UPDATE contracted_mbps = contracted_mbps;

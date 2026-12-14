@@ -37,6 +37,10 @@ npm run db:seed
 - `npm run check` realiza comprobaciones sintácticas de los módulos principales del servidor.
 - `npm run db:seed` carga el catálogo de demostración en la base indicada por `MYSQL_URL`. No usarlo contra datos reales sin confirmar el destino.
 
+En el Centro de operaciones, la sección `Configuración comercial` permite editar los planes de Internet, suscripciones y promociones. Cada ficha se muestra como un desplegable: el encabezado muestra solo el nombre visible del plan y la flecha indica si está cerrada (`↓`) o abierta (`↑`). El identificador técnico se conserva internamente para las operaciones de guardado.
+
+Debajo del resumen de red, `Tráfico y consumo de Internet` muestra el ancho asignado, consumo actual, promedios y picos por tramo de 7, 14 o 30 días. La tabla de consumo solo lista usuarios conectados con acceso a Internet; en MySQL usa los registros de `network_traffic` y en la demo local usa lecturas de ejemplo basadas en las asignaciones activas.
+
 También se pueden ejecutar los comandos equivalentes desde `server/`:
 
 ```powershell

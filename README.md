@@ -31,6 +31,10 @@ Después abre `http://localhost:8080`. La demo web usa la misma API, muestra la 
 
 El panel `Acceso de demostración` permite entrar con un botón como Visitante, Negocio, Administrador o Superadmin. Solo existe fuera de producción (`DEMO_ACCESS_ENABLED=false` lo desactiva) y no concede privilegios en un despliegue productivo.
 
+En el Centro de operaciones, Superadmin puede abrir la sección `Configuración comercial` para editar planes de Internet, planes de suscripción y promociones. Las fichas son desplegables y muestran solo el nombre visible del plan, sin repetir su identificador técnico. La flecha apunta hacia abajo cuando están cerradas y hacia arriba al abrirse junto con los campos de edición.
+
+El mismo Centro incluye `Tráfico y consumo de Internet`, con gráficas lineales para ancho asignado, consumo actual, promedios y picos en tramos de 7, 14 o 30 días, además de una tabla por usuario conectado con acceso a Internet. Con MySQL, los datos se calculan desde `network_traffic`; la demo local muestra lecturas representativas de las asignaciones activas.
+
 ```powershell
 cd server
 npm install

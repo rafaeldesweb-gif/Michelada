@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -18,6 +18,13 @@ const registerSchema = z.object({
 });
 
 const loginSchema = z.object({ email: z.string().trim().email(), password: z.string().min(1), deviceId: z.string().trim().min(3).max(160).optional() });
+const profileSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  avatar: z.string().regex(/^(?:[A-Z]|✦|☀|🌴)$/),
+  avatarUrl: z.string().regex(/^\/uploads\/avatar-[a-f0-9-]+\.(?:jpg|jpeg|png|webp|gif)$/).optional().or(z.literal('')),
+  currentPassword: z.string().min(1).max(128).optional().or(z.literal('')),
+  newPassword: z.string().min(8).max(128).optional().or(z.literal('')),
+}).refine((data) => Boolean(data.currentPassword) === Boolean(data.newPassword), { message: 'Para cambiar la contraseña debes indicar la actual y la nueva', path: ['newPassword'] });
 const messageSchema = z.object({ recipientId: z.string().min(1), body: z.string().trim().min(1).max(2000) });
 const ratingSchema = z.object({ score: z.number().int().min(1).max(5) });
 const redeemSchema = z.object({ code: z.string().trim().min(4).max(32) });
@@ -30,11 +37,24 @@ const bandwidthSchema = z.object({ userId: z.string().min(1).max(80), planId: z.
 const createBusinessSchema = z.object({ name: z.string().trim().min(2).max(120), category: z.string().trim().min(2).max(60), detail: z.string().trim().min(2).max(180), address: z.string().trim().max(240).optional().or(z.literal('')), phone: z.string().trim().max(40).optional().or(z.literal('')) });
 const businessSaleSchema = z.object({ businessId: z.string().min(1).max(80), planId: z.string().min(1).max(40), contentMode: z.enum(['PHOTOS', 'MENU']).optional(), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
 const addonSaleSchema = z.object({ businessId: z.string().min(1).max(80), addonType: z.enum(['PROMO_VIDEO', 'BANNER']), quantity: z.number().int().min(1).max(50), durationDays: z.number().int().min(1).max(3650).default(30), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
-const adminReportQuerySchema = z.object({ period: z.enum(['TODAY', 'WEEK', 'RANGE']).default('TODAY'), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
+const internetPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), priceUsdCents: z.number().int().min(0).max(100000000), durationHours: z.number().int().min(1).max(87600), megabytes: z.number().int().min(1).max(100000000000), bandwidthMbps: z.number().positive().max(100000).optional().default(10) });
+const businessPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().min(2).max(240), priceUsdCents: z.number().int().min(0).max(100000000), maxPhotos: z.number().int().min(0).max(500), maxMenuItems: z.number().int().min(0).max(500), maxVideos: z.number().int().min(0).max(100), internetGigabytes: z.number().int().min(0).max(10000), features: z.array(z.string().trim().min(1).max(180)).max(20) });
+const promoPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(120), priceUsdCents: z.number().int().min(1).max(100000000), durationDays: z.number().int().min(1).max(3650) });
+const adminReportQuerySchema = z.object({ period: z.enum(['TODAY', 'WEEK', 'LAST_30', 'MONTH', 'RANGE']).default('TODAY'), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
+const networkSettingsSchema = z.object({ contractedMbps: z.number().positive().max(100000) });
+const officeExpenseUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().max(240), amountCents: z.number().int().min(0).max(100000000), isRecurring: z.boolean().default(false), periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')), periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')) }).refine((data) => !data.periodStart || !data.periodEnd || data.periodStart <= data.periodEnd, { message: 'El inicio del período no puede ser posterior al final', path: ['periodEnd'] });
 const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', 'SUPERADMIN']), planId: z.enum(['basico', 'impulso', 'bisness', 'vip', 'elite']).optional() });
 const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
 const businessMenuItemSchema = z.object({ label: z.string().trim().max(80).optional().or(z.literal('')), name: z.string().trim().max(120), description: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
 const businessContentSchema = z.object({ title: z.string().trim().min(2).max(160), bannerLabel: z.string().trim().max(80).optional().or(z.literal('')), slogan: z.string().trim().max(120), description: z.string().trim().max(500), address: z.string().trim().max(240), phone: z.string().trim().max(40), hours: z.string().trim().max(100), priceRange: z.string().trim().max(10), bannerUrl: z.string().trim().max(500).optional().or(z.literal('')), photos: z.array(businessContentItemSchema).max(50).default([]), videos: z.array(businessContentItemSchema).max(10).default([]), menuItems: z.array(businessMenuItemSchema).max(50).default([]) });
+const avatarMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' });
+const avatarHasValidSignature = (buffer, mimeType) => {
+  if (mimeType === 'image/jpeg') return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (mimeType === 'image/png') return buffer.length >= 8 && Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).equals(buffer.subarray(0, 8));
+  if (mimeType === 'image/webp') return buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+  if (mimeType === 'image/gif') return buffer.length >= 6 && ['GIF87a', 'GIF89a'].includes(buffer.toString('ascii', 0, 6));
+  return false;
+};
 
 export const createApp = ({ store, paypal = null, router = null }) => {
   const app = express();
@@ -102,7 +122,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     if (parsed.data.role === 'BUSINESS' && !parsed.data.planId) return sendError(res, 400, 'DEMO_PLAN_REQUIRED', 'Selecciona un plan para el perfil de negocio');
     try {
       const { user, session, planId } = await store.createDemoAccess(parsed.data.role, parsed.data.planId);
-      return res.json({ token: createAccessToken(session.id, config.sessionSecret), user, demo: true, planId });
+      return res.json({ token: createAccessToken(session.id, config.sessionSecret), user: publicUser(user), demo: true, planId });
     } catch (error) {
       if (error.message === 'DEMO_BUSINESS_PLAN_NOT_FOUND') return sendError(res, 400, error.message, 'El plan de demostración no existe');
       throw error;
@@ -137,6 +157,35 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   });
 
   app.get('/api/auth/me', authenticate, async (req, res) => res.json({ user: publicUser(req.auth.user), session: { id: req.auth.session.id, lastSeenAt: req.auth.session.lastSeenAt } }));
+  app.post('/api/auth/avatar/upload', authenticate, express.raw({ type: 'image/*', limit: '5mb' }), async (req, res) => {
+    const mimeType = req.get('content-type')?.split(';')[0].trim();
+    const extension = avatarMimeTypes[mimeType];
+    if (!extension || !Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'INVALID_AVATAR', 'Selecciona una imagen JPG, PNG, WEBP o GIF');
+    if (!avatarHasValidSignature(req.body, mimeType)) return sendError(res, 400, 'INVALID_AVATAR', 'El archivo no contiene una imagen válida');
+    const filename = `avatar-${randomUUID()}.${extension}`;
+    const avatarUrl = `/uploads/${filename}`;
+    try {
+      await writeFile(path.join(uploadDirectory, filename), req.body, { flag: 'wx' });
+      const user = await store.updateProfile({ userId: req.auth.user.id, name: req.auth.user.name, avatar: req.auth.user.avatar || req.auth.user.name.slice(0, 1).toUpperCase(), avatarUrl });
+      return res.status(201).json({ avatarUrl, user: publicUser(user) });
+    } catch (error) {
+      await unlink(path.join(uploadDirectory, filename)).catch(() => {});
+      if (error.message === 'USER_NOT_FOUND') return sendError(res, 404, error.message, 'La cuenta no existe');
+      return sendError(res, 500, 'AVATAR_UPLOAD_FAILED', 'No se pudo guardar el avatar');
+    }
+  });
+  app.put('/api/auth/profile', authenticate, async (req, res) => {
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_PROFILE', 'Revisa el nombre, el avatar y las claves indicadas');
+    if (parsed.data.newPassword && !(await verifyPassword(parsed.data.currentPassword, req.auth.user.passwordHash))) return sendError(res, 401, 'INVALID_CURRENT_PASSWORD', 'La clave actual no es correcta');
+    try {
+      const user = await store.updateProfile({ userId: req.auth.user.id, name: parsed.data.name, avatar: parsed.data.avatar, avatarUrl: parsed.data.avatarUrl === undefined ? undefined : (parsed.data.avatarUrl || null), newPassword: parsed.data.newPassword || null });
+      return res.json({ user: publicUser(user) });
+    } catch (error) {
+      if (error.message === 'USER_NOT_FOUND') return sendError(res, 404, error.message, 'La cuenta no existe');
+      return sendError(res, 500, 'PROFILE_UPDATE_FAILED', 'No se pudo actualizar el perfil');
+    }
+  });
   app.get('/api/feed', async (req, res) => {
     const userId = await optionalUserId(req);
     return res.json({ businesses: await store.listBusinesses(userId), topBusinesses: await store.listTopBusinesses(userId, 20), stories: await store.listStories(), plans: await store.listPlans(), businessPlans: await store.listBusinessPlans() });
@@ -144,6 +193,11 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   app.get('/api/businesses', async (req, res) => {
     const userId = await optionalUserId(req);
     return res.json({ businesses: await store.listBusinesses(userId) });
+  });
+  app.get('/api/businesses/:businessId', async (req, res) => {
+    const userId = await optionalUserId(req);
+    try { return res.json(await store.businessDetails(req.params.businessId, userId)); }
+    catch (error) { if (error.message === 'BUSINESS_NOT_FOUND') return sendError(res, 404, error.message, 'El negocio no existe'); throw error; }
   });
   app.post('/api/businesses/:businessId/ratings', authenticate, async (req, res) => {
     const parsed = ratingSchema.safeParse(req.body);
@@ -242,6 +296,52 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     return res.status(201).json({ code: await store.issueCode({ ...parsed.data, issuedBy: req.auth.user.id }) });
   });
   app.get('/api/admin/dashboard', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.adminDashboard()));
+  app.put('/api/admin/network/settings', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = networkSettingsSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_NETWORK_SETTINGS', 'Indica una velocidad contratada válida');
+    return res.json({ settings: await store.updateNetworkSettings(parsed.data) });
+  });
+  app.get('/api/admin/office-expenses', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.listOfficeExpenses()));
+  app.post('/api/admin/office-expenses', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    const parsed = officeExpenseUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_OFFICE_EXPENSE', 'Revisa el nombre, la descripción y el importe del gasto');
+    return res.status(201).json({ expense: await store.createOfficeExpense({ ...parsed.data, createdBy: req.auth.user.id }) });
+  });
+  app.put('/api/admin/office-expenses/:expenseId', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    const parsed = officeExpenseUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_OFFICE_EXPENSE', 'Revisa el nombre, la descripción y el importe del gasto');
+    try { return res.json({ expense: await store.updateOfficeExpense({ expenseId: req.params.expenseId, ...parsed.data, updatedBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'OFFICE_EXPENSE_NOT_FOUND') return sendError(res, 404, error.message, 'El gasto de oficina no existe'); throw error; }
+  });
+  app.delete('/api/admin/office-expenses/:expenseId', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    try { return res.json({ expense: await store.deleteOfficeExpense({ expenseId: req.params.expenseId }) }); }
+    catch (error) { if (error.message === 'OFFICE_EXPENSE_NOT_FOUND') return sendError(res, 404, error.message, 'El gasto de oficina no existe'); throw error; }
+  });
+  app.get('/api/admin/network/speed-test/download', authenticate, requireRole('ADMIN', 'SUPERADMIN'), (req, res) => {
+    const requestedBytes = Number(req.query.bytes || 2 * 1024 * 1024);
+    const bytes = Number.isInteger(requestedBytes) ? Math.min(Math.max(requestedBytes, 64 * 1024), 4 * 1024 * 1024) : 2 * 1024 * 1024;
+    res.set({ 'cache-control': 'no-store, no-transform', 'content-type': 'application/octet-stream', 'content-length': String(bytes) });
+    return res.send(Buffer.alloc(bytes));
+  });
+  app.post('/api/admin/network/speed-test/upload', authenticate, requireRole('ADMIN', 'SUPERADMIN'), express.raw({ type: 'application/octet-stream', limit: '4mb' }), (req, res) => res.json({ bytes: Buffer.isBuffer(req.body) ? req.body.length : 0 }));
+  app.put('/api/admin/internet-plans/:planId', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = internetPlanUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_INTERNET_PLAN', 'Revisa nombre, precio, duración, datos y ancho de banda del plan');
+    try { return res.json({ plan: await store.updateInternetPlan({ planId: req.params.planId, ...parsed.data, updatedBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'PLAN_NOT_FOUND') return sendError(res, 404, error.message, 'El plan de Internet no existe'); throw error; }
+  });
+  app.put('/api/admin/business-plans/:planId', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = businessPlanUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_BUSINESS_PLAN', 'Revisa nombre, descripción, precio y límites del plan de suscripción');
+    try { return res.json({ plan: await store.updateBusinessPlan({ planId: req.params.planId, ...parsed.data, updatedBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'BUSINESS_PLAN_NOT_FOUND') return sendError(res, 404, error.message, 'El plan de suscripción no existe'); throw error; }
+  });
+  app.put('/api/admin/promo-plans/:promoId', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = promoPlanUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_PROMO_PLAN', 'Revisa nombre, precio y días de publicación');
+    try { return res.json({ plan: await store.updatePromoPlan({ promoId: req.params.promoId, ...parsed.data, updatedBy: req.auth.user.id }) }); }
+    catch (error) { if (error.message === 'PROMO_PLAN_NOT_FOUND') return sendError(res, 404, error.message, 'El producto promocional no existe'); throw error; }
+  });
   app.post('/api/admin/businesses', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
     const parsed = createBusinessSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_BUSINESS', 'Completa el nombre, la categoría y la actividad del negocio');
