@@ -98,6 +98,12 @@ test('administrator dashboard exposes office operations and protects bandwidth a
   assert.equal(dashboard.status, 200);
   const data = await dashboard.json();
   assert.ok(data.metrics.totalUsers >= 3);
+   assert.equal(data.routerSettings.mode, 'ACCESS_POINT');
+   const routerUpdate = await fetch(`${base}/api/admin/router/settings`, { method: 'PUT', headers, body: JSON.stringify({ name: 'Antena terraza', mode: 'REPEATER', ssid: 'Michelada-Terraza', channel: '6', enabled: true, scheduleEnabled: true, timezone: 'America/Caracas', days: ['MON', 'WED', 'FRI'], startTime: '07:30', endTime: '22:15' }) });
+   assert.equal(routerUpdate.status, 200);
+   assert.equal((await routerUpdate.json()).routerSettings.ssid, 'Michelada-Terraza');
+   const savedRouter = await (await fetch(`${base}/api/admin/dashboard`, { headers })).json();
+   assert.deepEqual(savedRouter.routerSettings.days, ['MON', 'WED', 'FRI']);
   assert.ok(data.users.every((user) => user.status === 'Sin conexión activa' || user.status === 'Con conexión activa'));
   assert.equal(data.networkTraffic.points.length, 30);
   assert.ok(data.networkTraffic.points.every((point) => Number.isFinite(point.allocatedMbps) && Number.isFinite(point.averageDailyMbps) && Number.isFinite(point.peakMbps)));

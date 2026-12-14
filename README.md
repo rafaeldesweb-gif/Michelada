@@ -35,6 +35,8 @@ En el Centro de operaciones, Superadmin puede abrir la sección `Configuración 
 
 El mismo Centro incluye `Tráfico y consumo de Internet`, con gráficas lineales para ancho asignado, consumo actual, promedios y picos en tramos de 7, 14 o 30 días, además de una tabla por usuario conectado con acceso a Internet. Con MySQL, los datos se calculan desde `network_traffic`; la demo local muestra lecturas representativas de las asignaciones activas.
 
+También incluye `Manejo y programación del router`, donde Administración puede habilitar o pausar la antena, definir su SSID, modo, canal, días, horario y zona horaria. La programación se guarda en el servidor (`router_settings` en MySQL, migración `018_router_settings.sql`); la comprobación física solo funciona al configurar el conector seguro del router.
+
 ```powershell
 cd server
 npm install

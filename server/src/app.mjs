@@ -42,6 +42,18 @@ const businessPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(8
 const promoPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(120), priceUsdCents: z.number().int().min(1).max(100000000), durationDays: z.number().int().min(1).max(3650) });
 const adminReportQuerySchema = z.object({ period: z.enum(['TODAY', 'WEEK', 'LAST_30', 'MONTH', 'RANGE']).default('TODAY'), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
 const networkSettingsSchema = z.object({ contractedMbps: z.number().positive().max(100000) });
+const routerSettingsSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  mode: z.enum(['ACCESS_POINT', 'REPEATER', 'ROUTER']),
+  ssid: z.string().trim().min(2).max(64),
+  channel: z.enum(['AUTO', '1', '6', '11', '36', '40', '44', '48']),
+  enabled: z.boolean(),
+  scheduleEnabled: z.boolean(),
+  timezone: z.string().trim().min(1).max(80),
+  days: z.array(z.enum(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'])).min(1).max(7),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+});
 const officeExpenseUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().max(240), amountCents: z.number().int().min(0).max(100000000), isRecurring: z.boolean().default(false), periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')), periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')) }).refine((data) => !data.periodStart || !data.periodEnd || data.periodStart <= data.periodEnd, { message: 'El inicio del período no puede ser posterior al final', path: ['periodEnd'] });
 const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', 'SUPERADMIN']), planId: z.enum(['basico', 'impulso', 'bisness', 'vip', 'elite']).optional() });
 const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
@@ -300,6 +312,12 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     const parsed = networkSettingsSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, 'INVALID_NETWORK_SETTINGS', 'Indica una velocidad contratada válida');
     return res.json({ settings: await store.updateNetworkSettings(parsed.data) });
+  });
+  app.put('/api/admin/router/settings', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = routerSettingsSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_ROUTER_SETTINGS', 'Revisa el nombre, la red y el horario de la antena');
+    try { return res.json({ routerSettings: await store.updateRouterSettings({ ...parsed.data, updatedBy: req.auth.user.id }) }); }
+    catch (error) { console.error('[router settings]', error); return sendError(res, 500, 'ROUTER_SETTINGS_ERROR', 'No se pudo guardar la programación del router'); }
   });
   app.get('/api/admin/office-expenses', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.listOfficeExpenses()));
   app.post('/api/admin/office-expenses', authenticate, requireRole('SUPERADMIN'), async (req, res) => {

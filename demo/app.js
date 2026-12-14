@@ -5,6 +5,115 @@ function showAppAlert({ type = 'info', title = 'Michelada', message = '', confir
 const $ = (id) => document.getElementById(id);
 const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
 const api = async (path, options = {}) => { const headers = { ...(options.body ? { 'content-type': 'application/json' } : {}), ...(state.token ? { authorization: `Bearer ${state.token}` } : {}), ...(options.headers || {}) }; const response = await fetch(path, { ...options, headers }); const data = response.status === 204 ? null : await response.json(); if (!response.ok) throw new Error(data?.message || 'No se pudo completar la acción'); return data; };
+function enhanceAppSelect(select) {
+  if (!select || select.dataset.appSelect === 'true') return;
+  const wrapper = document.createElement('div');
+  wrapper.className = 'app-select';
+  select.parentNode.insertBefore(wrapper, select);
+  wrapper.append(select);
+  select.dataset.appSelect = 'true';
+  select.classList.add('app-select-source');
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'app-select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  const menu = document.createElement('div');
+  menu.className = 'app-select-menu';
+  menu.setAttribute('role', 'listbox');
+  wrapper.insertBefore(trigger, select);
+  wrapper.append(menu);
+  const close = () => { wrapper.classList.remove('is-open'); trigger.setAttribute('aria-expanded', 'false'); };
+  const syncOptions = () => {
+    const selected = select.selectedOptions[0];
+    trigger.textContent = selected?.textContent || 'Selecciona una opción';
+    trigger.disabled = select.disabled;
+    menu.innerHTML = '';
+    [...select.options].forEach((option) => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'app-select-option'; item.setAttribute('role', 'option'); item.textContent = option.textContent; item.disabled = option.disabled; item.classList.toggle('selected', option.selected);
+      item.addEventListener('click', () => { const previous = select.value; select.value = option.value; if (previous !== select.value) select.dispatchEvent(new Event('change', { bubbles: true })); syncOptions(); close(); trigger.focus(); });
+      menu.append(item);
+    });
+  };
+  trigger.addEventListener('click', () => { if (trigger.disabled) return; document.querySelectorAll('.app-select.is-open').forEach((item) => { if (item !== wrapper) item.classList.remove('is-open'); }); wrapper.classList.toggle('is-open'); trigger.setAttribute('aria-expanded', String(wrapper.classList.contains('is-open'))); });
+  trigger.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); if (['Enter', ' ', 'ArrowDown'].includes(event.key)) { event.preventDefault(); wrapper.classList.add('is-open'); trigger.setAttribute('aria-expanded', 'true'); } });
+  select.addEventListener('change', syncOptions);
+  new MutationObserver(syncOptions).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'selected'] });
+  syncOptions();
+}
+function enhanceAllAppSelects() { document.querySelectorAll('select:not([data-app-select])').forEach(enhanceAppSelect); }
+const appDateFormatter = new Intl.DateTimeFormat('es-ES', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const appDateWeekdays = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+function parseAppDate(value) { if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return null; const [year, month, day] = value.split('-').map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null; }
+function appDateKey(date) { return date.toISOString().slice(0, 10); }
+function appDateDisplay(value) { const date = parseAppDate(value); return date ? `${String(date.getUTCDate()).padStart(2, '0')}/${String(date.getUTCMonth() + 1).padStart(2, '0')}/${date.getUTCFullYear()}` : 'dd/mm/aaaa'; }
+function appDateToday() { const now = new Date(); return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())); }
+function appDateLimit(input, attribute) { return parseAppDate(input.getAttribute(attribute) || input[attribute]); }
+function enhanceAppDateInput(input) {
+  if (!input || input.dataset.appDate === 'true') return;
+  const wrapper = document.createElement('div');
+  wrapper.className = 'app-date';
+  input.parentNode.insertBefore(wrapper, input);
+  wrapper.append(input);
+  input.dataset.appDate = 'true';
+  input.classList.add('app-date-source');
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'app-date-trigger';
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  trigger.setAttribute('aria-expanded', 'false');
+  const panel = document.createElement('div');
+  panel.className = 'app-date-panel';
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Seleccionar fecha');
+  panel.innerHTML = '<div class="app-date-header"><button type="button" class="app-date-nav" data-date-prev aria-label="Mes anterior">‹</button><strong data-date-month></strong><button type="button" class="app-date-nav" data-date-next aria-label="Mes siguiente">›</button></div><div class="app-date-weekdays"></div><div class="app-date-grid" role="grid"></div><div class="app-date-footer"><button type="button" data-date-clear>Borrar</button><button type="button" data-date-today>Hoy</button></div>';
+  wrapper.insertBefore(trigger, input);
+  wrapper.append(panel);
+  const monthLabel = panel.querySelector('[data-date-month]');
+  const grid = panel.querySelector('[data-date-grid]') || panel.querySelector('.app-date-grid');
+  const weekdays = panel.querySelector('.app-date-weekdays');
+  let viewDate = parseAppDate(input.value) || appDateToday();
+  const close = () => { wrapper.classList.remove('is-open'); trigger.setAttribute('aria-expanded', 'false'); panel.classList.remove('align-right'); };
+  const withinLimits = (date) => { const min = appDateLimit(input, 'min'); const max = appDateLimit(input, 'max'); return (!min || date >= min) && (!max || date <= max); };
+  const syncTrigger = () => { trigger.textContent = appDateDisplay(input.value); trigger.disabled = input.disabled; };
+  const setDate = (date) => { if (!date || !withinLimits(date)) return; const value = appDateKey(date); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); syncTrigger(); renderCalendar(); close(); trigger.focus(); };
+  const renderCalendar = () => {
+    const selected = parseAppDate(input.value);
+    const first = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth(), 1));
+    const firstOffset = (first.getUTCDay() + 6) % 7;
+    const daysInMonth = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth() + 1, 0)).getUTCDate();
+    monthLabel.textContent = appDateFormatter.format(viewDate).replace(/^./, (char) => char.toUpperCase());
+    weekdays.innerHTML = appDateWeekdays.map((day) => `<span>${day}</span>`).join('');
+    grid.innerHTML = '';
+    for (let index = 0; index < 42; index += 1) {
+      const dayNumber = index - firstOffset + 1;
+      const date = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth(), dayNumber));
+      const item = document.createElement('button');
+      const key = appDateKey(date);
+      item.type = 'button'; item.className = 'app-date-day'; item.textContent = String(date.getUTCDate()); item.setAttribute('role', 'gridcell'); item.setAttribute('aria-label', appDateDisplay(key));
+      item.classList.toggle('outside', date.getUTCMonth() !== viewDate.getUTCMonth()); item.classList.toggle('today', key === appDateKey(appDateToday())); item.classList.toggle('selected', selected && key === appDateKey(selected)); item.disabled = !withinLimits(date);
+      item.addEventListener('click', () => setDate(date));
+      grid.append(item);
+    }
+  };
+  const open = () => { if (trigger.disabled) return; document.querySelectorAll('.app-date.is-open').forEach((item) => { if (item !== wrapper) item.classList.remove('is-open'); }); viewDate = parseAppDate(input.value) || appDateToday(); wrapper.classList.add('is-open'); trigger.setAttribute('aria-expanded', 'true'); const bounds = wrapper.getBoundingClientRect(); panel.classList.toggle('align-right', bounds.left + 286 > window.innerWidth); renderCalendar(); };
+  panel.querySelector('[data-date-prev]').addEventListener('click', () => { viewDate = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth() - 1, 1)); renderCalendar(); });
+  panel.querySelector('[data-date-next]').addEventListener('click', () => { viewDate = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth() + 1, 1)); renderCalendar(); });
+  panel.querySelector('[data-date-clear]').addEventListener('click', () => { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); syncTrigger(); renderCalendar(); close(); trigger.focus(); });
+  panel.querySelector('[data-date-today]').addEventListener('click', () => setDate(appDateToday()));
+  trigger.addEventListener('click', open);
+  trigger.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); if (['Enter', ' ', 'ArrowDown'].includes(event.key)) { event.preventDefault(); open(); } });
+  input.addEventListener('input', () => { syncTrigger(); renderCalendar(); });
+  input.addEventListener('change', () => { syncTrigger(); renderCalendar(); });
+  new MutationObserver(() => { syncTrigger(); renderCalendar(); }).observe(input, { attributes: true, attributeFilter: ['disabled', 'min', 'max'] });
+  syncTrigger(); renderCalendar();
+}
+function enhanceAllAppDates() { document.querySelectorAll('input[type="date"]:not([data-app-date])').forEach(enhanceAppDateInput); }
+function enhanceAllAppControls() { enhanceAllAppSelects(); enhanceAllAppDates(); }
+enhanceAllAppControls();
+new MutationObserver(enhanceAllAppControls).observe(document.body, { childList: true, subtree: true });
+document.addEventListener('click', (event) => { if (!event.target.closest('.app-select')) document.querySelectorAll('.app-select.is-open').forEach((item) => item.classList.remove('is-open')); if (!event.target.closest('.app-date')) document.querySelectorAll('.app-date.is-open').forEach((item) => item.classList.remove('is-open')); });
 
 async function loadFeed() { state.feed = await api('/api/feed'); renderAll(); if (state.businessDashboard) renderBusinessUpgradePlans(state.businessDashboard); }
 async function loadBusinessDashboard() { state.businessDashboard = await api('/api/business/dashboard'); renderBusinessDashboard(state.businessDashboard); $('businessVideoLimit').textContent = state.businessDashboard.plan.maxVideos ? `Hasta ${state.businessDashboard.plan.maxVideos} · 30 segundos máximo por vídeo` : 'No incluido en este plan'; }
@@ -109,6 +218,48 @@ async function runAdminSpeedTestDraft() { const button = $('adminRunSpeedTest');
 function renderAdminSpeedTestChart(results) { const chart = $('adminSpeedTestChart'); if (!chart) return; const throughputMax = Math.max(1, results.downloadMbps, results.uploadMbps); const latencyMax = Math.max(1, results.latencyMs, 100); chart.hidden = false; chart.innerHTML = [['Descarga', results.downloadMbps, 'Mbps', results.downloadMbps / throughputMax, 'coral'], ['Subida', results.uploadMbps, 'Mbps', results.uploadMbps / throughputMax, 'turq'], ['Latencia', results.latencyMs, 'ms', results.latencyMs / latencyMax, 'gold']].map(([label, value, unit, width, tone]) => `<div class="admin-speed-test-row"><span>${label}</span><div class="admin-speed-test-track"><i class="${tone}" style="width:${Math.max(4, Math.min(100, width * 100))}%"></i></div><strong>${Number(value).toFixed(1)} ${unit}</strong></div>`).join(''); }
 function renderAdminNetworkInsightsCompact(data = state.admin) { const section = $('adminNetworkInsights'); if (!section || !data) return; const configured = Number(data.networkSettings?.contractedMbps ?? data.networkTraffic?.performance?.contractedMbps ?? 0); const speed = Number.isFinite(configured) && configured > 0 ? configured : 0; section.className = 'admin-section admin-network-settings-only'; section.innerHTML = `<div class="admin-speed-compact"><div><span class="admin-section-label">Velocidad contratada</span><div class="admin-speed-compact-control"><input id="adminContractedSpeed" type="number" min="0.1" step="0.1" value="${speed}" readonly /><span>Mbps</span><button class="admin-speed-edit-mini" id="adminEditNetworkSettings" type="button" aria-label="Editar velocidad contratada" title="Editar velocidad contratada">✎</button><button class="admin-speed-test-mini" id="adminRunSpeedTest" type="button" aria-label="Hacer la prueba de velocidad" title="Hacer la prueba de velocidad">⚡</button></div></div><div class="admin-speed-test-results"><div class="admin-speed-test-chart" id="adminSpeedTestChart" hidden></div><p class="admin-form-message" id="adminSpeedTestStatus" role="status" hidden></p></div></div>`; const input = $('adminContractedSpeed'); const editButton = $('adminEditNetworkSettings'); editButton?.addEventListener('click', async () => { if (input.readOnly) { input.readOnly = false; editButton.textContent = '✓'; editButton.setAttribute('aria-label', 'Guardar velocidad contratada'); editButton.setAttribute('title', 'Guardar velocidad contratada'); input.focus(); input.select(); return; } await saveAdminNetworkSettings(); }); $('adminRunSpeedTest')?.addEventListener('click', () => runAdminSpeedTest()); }
 async function runAdminSpeedTestCompact() { const button = $('adminRunSpeedTest'); const message = $('adminSpeedTestStatus'); const auth = state.token ? { authorization: `Bearer ${state.token}` } : {}; const measure = async (url, options = {}) => { const started = performance.now(); const response = await fetch(url, { cache: 'no-store', ...options, headers: { ...auth, ...(options.headers || {}) } }); if (!response.ok) throw new Error('La prueba de velocidad no está disponible'); const body = await response.arrayBuffer(); return { bytes: body.byteLength, milliseconds: Math.max(1, performance.now() - started) }; }; if (!button || !message) return; button.disabled = true; message.hidden = false; message.textContent = 'Midiendo descarga, subida y latencia…'; try { const download = await measure(`/api/admin/network/speed-test/download?bytes=${2 * 1024 * 1024}&nonce=${Date.now()}`); const uploadBytes = 512 * 1024; const uploadBody = new Uint8Array(uploadBytes); const uploadStarted = performance.now(); const uploadResponse = await fetch('/api/admin/network/speed-test/upload', { method: 'POST', body: uploadBody, cache: 'no-store', headers: { ...auth, 'content-type': 'application/octet-stream' } }); if (!uploadResponse.ok) throw new Error('La prueba de subida no está disponible'); await uploadResponse.json(); const uploadMilliseconds = Math.max(1, performance.now() - uploadStarted); const pingStarted = performance.now(); const pingResponse = await fetch(`/api/health?nonce=${Date.now()}`, { cache: 'no-store' }); if (!pingResponse.ok) throw new Error('No se pudo medir la latencia'); await pingResponse.json(); const latencyMs = Math.max(1, Math.round(performance.now() - pingStarted)); const results = { downloadMbps: download.bytes * 8 / download.milliseconds / 1000, uploadMbps: uploadBytes * 8 / uploadMilliseconds / 1000, latencyMs }; renderAdminSpeedTestChart(results); message.textContent = `Descarga ${results.downloadMbps.toFixed(1)} Mbps · Subida ${results.uploadMbps.toFixed(1)} Mbps · Latencia ${latencyMs} ms · ahora`; } catch (error) { message.textContent = error.message; } finally { button.disabled = false; } }
+function renderAdminRouterPanel(data = state.admin) {
+  const settings = data?.routerSettings;
+  if (!settings || !$('adminRouterName')) return;
+  $('adminRouterName').value = settings.name || '';
+  $('adminRouterSsid').value = settings.ssid || '';
+  $('adminRouterMode').value = settings.mode || 'ACCESS_POINT';
+  $('adminRouterChannel').value = settings.channel || 'AUTO';
+  $('adminRouterScheduleEnabled').checked = Boolean(settings.scheduleEnabled);
+  $('adminRouterTimezone').value = settings.timezone || 'America/Caracas';
+  $('adminRouterStartTime').value = settings.startTime || '06:00';
+  $('adminRouterEndTime').value = settings.endTime || '23:00';
+  $('adminRouterEnabled').checked = Boolean(settings.enabled);
+  document.querySelectorAll('#adminRouterDays input').forEach((input) => { input.checked = (settings.days || []).includes(input.value); });
+  $('adminRouterTitle').textContent = settings.name || 'Antena principal';
+  const days = (settings.days || []).length === 7 ? 'todos los días' : `${(settings.days || []).length} días por semana`;
+  $('adminRouterSummary').textContent = settings.scheduleEnabled ? `Emite ${days}, de ${settings.startTime} a ${settings.endTime} · ${settings.ssid}` : `Emisión continua · ${settings.ssid}`;
+  const status = $('adminRouterStatus');
+  status.textContent = settings.enabled ? 'Antena habilitada' : 'Antena pausada';
+  status.className = `admin-router-status ${settings.enabled ? 'is-active' : 'is-paused'}`;
+}
+function readAdminRouterSettings() {
+  return {
+    name: $('adminRouterName').value.trim(), mode: $('adminRouterMode').value, ssid: $('adminRouterSsid').value.trim(), channel: $('adminRouterChannel').value,
+    enabled: $('adminRouterEnabled').checked, scheduleEnabled: $('adminRouterScheduleEnabled').checked, timezone: $('adminRouterTimezone').value,
+    days: [...document.querySelectorAll('#adminRouterDays input:checked')].map((input) => input.value), startTime: $('adminRouterStartTime').value, endTime: $('adminRouterEndTime').value,
+  };
+}
+async function saveAdminRouterSettings() {
+  const message = $('adminRouterMessage');
+  const settings = readAdminRouterSettings();
+  if (!settings.days.length) { message.textContent = 'Selecciona al menos un día de emisión.'; return; }
+  if (settings.scheduleEnabled && settings.startTime === settings.endTime) { message.textContent = 'El horario de inicio y fin no puede ser igual.'; return; }
+  const button = $('adminSaveRouter'); button.disabled = true; message.textContent = 'Guardando programación de la antena…';
+  try { const result = await api('/api/admin/router/settings', { method: 'PUT', body: JSON.stringify(settings) }); state.admin.routerSettings = result.routerSettings; renderAdminRouterPanel(state.admin); message.textContent = 'Programación guardada en el servidor.'; } catch (error) { message.textContent = error.message; } finally { button.disabled = false; }
+}
+async function checkAdminRouter() {
+  const button = $('adminCheckRouter'); const status = $('adminRouterStatus'); const message = $('adminRouterMessage');
+  button.disabled = true; status.textContent = 'Comprobando…'; status.className = 'admin-router-status is-checking'; message.textContent = '';
+  try { const result = await api('/api/admin/router/status'); const detail = result?.name || result?.model || result?.status || 'Router disponible'; status.textContent = 'Router conectado'; status.className = 'admin-router-status is-active'; message.textContent = `${detail}${result?.uptime ? ` · activo ${result.uptime}` : ''}.`; }
+  catch (error) { status.textContent = error.message.includes('configurado') ? 'Conector pendiente' : 'Router no disponible'; status.className = 'admin-router-status is-paused'; message.textContent = error.message; }
+  finally { button.disabled = false; }
+}
 const adminPlanMoney = (cents) => (Number(cents || 0) / 100).toFixed(2);
 function renderAdminPlanSettings(data = state.admin) {
   if (!data || !$('adminInternetPlansEditor')) return;
@@ -119,7 +270,7 @@ function renderAdminPlanSettings(data = state.admin) {
 }
 function syncAdminSaleDefaults() { const internet = state.admin?.internetPlans?.find((plan) => plan.id === $('adminCodePlan')?.value) || state.admin?.internetPlans?.[0]; const business = state.admin?.businessPlans?.find((plan) => plan.id === $('adminBusinessPlan')?.value) || state.admin?.businessPlans?.[0]; const promo = state.admin?.promoPlans?.find((plan) => plan.id === $('adminAddonType')?.value) || state.admin?.promoPlans?.[0]; if (internet && $('adminCodeAmount')) $('adminCodeAmount').value = adminPlanMoney(internet.priceUsdCents); if (business && $('adminBusinessAmount')) $('adminBusinessAmount').value = adminPlanMoney(business.priceUsdCents); if (promo && $('adminAddonAmount')) $('adminAddonAmount').value = adminPlanMoney(promo.priceUsdCents * Number($('adminAddonQuantity')?.value || 1)); if (promo && $('adminAddonDurationDays')) $('adminAddonDurationDays').value = promo.durationDays; }
 async function saveAdminPlanForm(form) { const message = $('adminPlanSettingsMessage'); const values = Object.fromEntries(new FormData(form).entries()); const number = (name) => Number(values[name]); let path; let body; let success; if (form.dataset.adminInternetPlan) { path = `/api/admin/internet-plans/${encodeURIComponent(form.dataset.adminInternetPlan)}`; body = { name: values.name.trim(), priceUsdCents: Math.round(number('price') * 100), durationHours: number('durationHours'), megabytes: number('megabytes'), bandwidthMbps: number('bandwidthMbps') }; success = 'Plan de Internet actualizado y listo para vender.'; } else if (form.dataset.adminBusinessPlan) { path = `/api/admin/business-plans/${encodeURIComponent(form.dataset.adminBusinessPlan)}`; body = { name: values.name.trim(), description: values.description.trim(), priceUsdCents: Math.round(number('price') * 100), maxPhotos: number('maxPhotos'), maxMenuItems: number('maxMenuItems'), maxVideos: number('maxVideos'), internetGigabytes: number('internetGigabytes'), features: values.features.split('\n').map((item) => item.trim()).filter(Boolean) }; success = 'Plan de suscripción actualizado y listo para vender.'; } else { path = `/api/admin/promo-plans/${encodeURIComponent(form.dataset.adminPromoPlan)}`; body = { name: values.name.trim(), priceUsdCents: Math.round(number('price') * 100), durationDays: number('durationDays') }; success = 'Promoción actualizada y lista para vender.'; } const button = form.querySelector('button[type="submit"]'); button.disabled = true; message.textContent = 'Guardando configuración…'; try { await api(path, { method: 'PUT', body: JSON.stringify(body) }); await loadAdminDashboard(); $('adminPlanSettingsMessage').textContent = success; } catch (error) { message.textContent = error.message; } finally { button.disabled = false; } }
-async function loadAdminDashboard() { state.admin = await api('/api/admin/dashboard'); renderAdminDashboard(); renderAdminMetrics(); renderAdminBusinessTracking(); renderAdminPlanSettings(); syncAdminSaleDefaults(); renderAdminSalesAnalytics(state.admin.salesAnalytics); renderAdminLineCharts(state.admin); renderAdminNetworkInsights(state.admin); await loadAdminReport('TODAY'); await loadAdminSalesAnalytics(); await loadAdminOfficeExpenses().catch((error) => { $('adminOfficeExpensesMessage').textContent = error.message; }); }
+async function loadAdminDashboard() { state.admin = await api('/api/admin/dashboard'); renderAdminDashboard(); renderAdminMetrics(); renderAdminBusinessTracking(); renderAdminPlanSettings(); renderAdminRouterPanel(state.admin); syncAdminSaleDefaults(); renderAdminSalesAnalytics(state.admin.salesAnalytics); renderAdminLineCharts(state.admin); renderAdminNetworkInsights(state.admin); await loadAdminReport('TODAY'); await loadAdminSalesAnalytics(); await loadAdminOfficeExpenses().catch((error) => { $('adminOfficeExpensesMessage').textContent = error.message; }); }
 async function loadAdminReport(period = $('adminReportPeriod').value, from = $('adminReportFrom').value, to = $('adminReportTo').value) { const query = new URLSearchParams({ period }); if (period === 'RANGE' && from && to) { query.set('from', from); query.set('to', to); } state.adminReport = await api(`/api/admin/report?${query.toString()}`); renderAdminReport(state.adminReport); renderAdminFinancialReport(state.adminReport); return state.adminReport; }
 const adminSalesPeriodLabels = { TODAY: 'hoy', WEEK: 'últimos 7 días', LAST_30: 'últimos 30 días', MONTH: 'este mes', RANGE: 'rango seleccionado' };
 function adminSalesDateLabel(value) { const date = new Date(`${value}T00:00:00.000Z`); return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('es-ES', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(date).replace('.', ''); }
@@ -219,6 +370,8 @@ var runAdminSpeedTest = runAdminSpeedTestCompact;
 function syncBusinessVideoAddButton() { const container = $('businessVideoRows'); const maxVideos = Number(state.businessDashboard?.plan?.maxVideos || 0); if (!container || !maxVideos) return; const rows = container.querySelectorAll('[data-business-video-row]'); const button = container.querySelector('[data-business-add-video]'); if (rows.length >= maxVideos) { button?.remove(); return; } if (!button) container.insertAdjacentHTML('beforeend', '<button class="outline-button" data-business-add-video type="button">+ Agregar vídeo</button>'); }
 $('adminSaveNetworkSettings')?.addEventListener('click', () => saveAdminNetworkSettings());
 $('adminRunSpeedTest')?.addEventListener('click', () => runAdminSpeedTest());
+$('adminSaveRouter')?.addEventListener('click', () => saveAdminRouterSettings());
+$('adminCheckRouter')?.addEventListener('click', () => checkAdminRouter());
 
 const adminFinancialPeriodLabels = { TODAY: 'hoy', WEEK: 'esta semana', LAST_30: 'últimos 30 días', MONTH: 'este mes', RANGE: 'rango seleccionado' };
 function ensureAdminFinancialReportSection() { if (state.user?.role !== 'SUPERADMIN') return; const reportMessage = $('adminReportMessage'); if (!reportMessage || $('adminFinancialReport')) return; reportMessage.insertAdjacentHTML('beforebegin', `<article class="admin-panel admin-financial-report" id="adminFinancialReport"><div class="admin-panel-heading"><div><span class="admin-section-label">Informe general</span><h2>Gastos frente a ganancias</h2></div><span class="admin-financial-period-label" id="adminFinancialPeriodLabel">Selecciona un período</span></div><div class="admin-financial-filters"><label>Periodo<select id="adminFinancialPeriod"><option value="TODAY" selected>Hoy</option><option value="WEEK">Esta semana</option><option value="LAST_30">Últimos 30 días</option><option value="MONTH">Este mes</option><option value="RANGE">Rango de fechas</option></select></label><div class="admin-financial-custom-range" id="adminFinancialCustomRange" hidden><label>Desde<input id="adminFinancialFrom" type="date" /></label><label>Hasta<input id="adminFinancialTo" type="date" /></label></div><button class="admin-primary-button" id="adminLoadFinancialReport" type="button">Generar informe</button></div><div class="admin-financial-summary"><article class="admin-panel admin-financial-total income"><small>Ingresos registrados</small><strong id="adminFinancialIncome">$0.00</strong><span id="adminFinancialSalesCount">0 ventas</span></article><article class="admin-panel admin-financial-total expense"><small>Gastos de oficina</small><strong id="adminFinancialExpenses">$0.00</strong><span id="adminFinancialExpenseCount">0 gastos</span></article><article class="admin-panel admin-financial-total balance"><small>Balance del período</small><strong id="adminFinancialBalance">$0.00</strong><span>ingresos menos gastos</span></article></div><div class="admin-financial-grid"><article class="admin-panel admin-financial-chart-panel"><div class="admin-panel-heading"><div><span class="admin-section-label">Balance</span><h3>Ingresos y gastos</h3></div></div><div id="adminFinancialBalanceChart" class="admin-financial-bars"></div></article><article class="admin-panel admin-financial-chart-panel"><div class="admin-panel-heading"><div><span class="admin-section-label">Sectores</span><h3>Ganancias por producto</h3></div></div><div id="adminFinancialSectorChart" class="admin-financial-bars"></div></article></div><div class="admin-financial-accounts"><article class="admin-panel admin-financial-chart-panel"><div class="admin-panel-heading"><div><span class="admin-section-label">Cuentas</span><h3>Por pagar y por cobrar</h3></div></div><div id="adminFinancialAccountsChart" class="admin-financial-bars"></div><p class="admin-network-note">Las cuentas por cobrar estiman la renovación de negocios pendientes usando el plan base configurado.</p></article></div><p class="admin-form-message" id="adminFinancialMessage" role="status"></p></article>`); }

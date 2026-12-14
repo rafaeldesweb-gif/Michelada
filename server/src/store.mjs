@@ -162,6 +162,20 @@ const seed = () => ({
   adminPayments: [],
   officeExpenses: defaultOfficeExpenses(),
   networkSettings: { contractedMbps: 100 },
+  routerSettings: {
+    name: 'Antena principal',
+    mode: 'ACCESS_POINT',
+    ssid: 'Michelada-Red',
+    channel: 'AUTO',
+    enabled: true,
+    scheduleEnabled: true,
+    timezone: 'America/Caracas',
+    days: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'],
+    startTime: '06:00',
+    endTime: '23:00',
+    updatedAt: null,
+    updatedBy: null,
+  },
 });
 
 export const createMemoryStore = async () => {
@@ -279,6 +293,10 @@ export const createMemoryStore = async () => {
     async listPromoPlans() { return state.promoPlans; },
     async updateInternetPlan({ planId, name, priceUsdCents, durationHours, megabytes, bandwidthMbps }) { const plan = state.plans.find((item) => item.id === planId); if (!plan) throw new Error('PLAN_NOT_FOUND'); Object.assign(plan, { name, priceUsdCents, durationHours, megabytes, bandwidthMbps }); return plan; },
     async updateNetworkSettings({ contractedMbps }) { state.networkSettings.contractedMbps = Number(contractedMbps); return { ...state.networkSettings }; },
+    async updateRouterSettings({ name, mode, ssid, channel, enabled, scheduleEnabled, timezone, days, startTime, endTime, updatedBy }) {
+      Object.assign(state.routerSettings, { name: name.trim(), mode, ssid: ssid.trim(), channel, enabled: Boolean(enabled), scheduleEnabled: Boolean(scheduleEnabled), timezone: timezone.trim(), days: [...days], startTime, endTime, updatedBy, updatedAt: now() });
+      return { ...state.routerSettings, days: [...state.routerSettings.days] };
+    },
     async listOfficeExpenses() { const expenses = state.officeExpenses.map((expense) => ({ ...expense })); return { expenses, totalCents: expenses.reduce((sum, expense) => sum + Number(expense.amountCents || 0), 0) }; },
     async createOfficeExpense({ name, description, amountCents, isRecurring = false, periodStart = '', periodEnd = '', createdBy }) { const expense = { id: newId(), name: name.trim(), description: description.trim(), amountCents: Number(amountCents), isRecurring: Boolean(isRecurring), periodStart, periodEnd, sortOrder: Math.max(0, ...state.officeExpenses.map((item) => Number(item.sortOrder || 0))) + 1, createdBy, updatedBy: createdBy, updatedAt: now() }; state.officeExpenses.push(expense); return { ...expense }; },
     async updateOfficeExpense({ expenseId, name, description, amountCents, isRecurring = false, periodStart = '', periodEnd = '', updatedBy }) { const expense = state.officeExpenses.find((item) => item.id === expenseId); if (!expense) throw new Error('OFFICE_EXPENSE_NOT_FOUND'); Object.assign(expense, { name: name.trim(), description: description.trim(), amountCents: Number(amountCents), isRecurring: Boolean(isRecurring), periodStart, periodEnd, updatedBy, updatedAt: now() }); return { ...expense }; },
@@ -399,6 +417,7 @@ export const createMemoryStore = async () => {
         activity,
         users: adminUsers,
         networkSettings: { ...state.networkSettings },
+        routerSettings: { ...state.routerSettings, days: [...state.routerSettings.days] },
         networkTraffic,
         userConsumption: networkTraffic.userConsumption,
         businesses: state.businesses.slice(0, 80).map((business) => { const subscription = state.businessSubscriptions.get(business.id); const paid = hasActiveBusinessPlan(business); return { id: business.id, name: business.name, category: business.category, status: paid ? 'Pagado' : 'Pendiente', planId: paid ? subscription.planId : null, planName: paid ? businessPlanNames.get(subscription.planId) : null, contentMode: paid ? subscription.contentMode || 'PHOTOS' : null, endsAt: subscription?.endsAt || null }; }),
