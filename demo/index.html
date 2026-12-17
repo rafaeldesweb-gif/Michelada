@@ -76,6 +76,16 @@
         <dialog class="business-video-dialog" id="businessVideoDialog" aria-labelledby="businessVideoDialogTitle"><div class="business-video-dialog-card"><div class="business-video-dialog-header"><div><p class="eyebrow">Promoción</p><h3 id="businessVideoDialogTitle">Vídeo promocional</h3></div><button class="admin-info-dialog-close" id="businessVideoDialogClose" type="button" aria-label="Cerrar vídeo">×</button></div><video id="businessDialogVideo" controls playsinline preload="metadata"></video><p class="form-hint" id="businessVideoDialogStatus" role="status">Vídeo promocional de hasta 30 segundos.</p></div></dialog>
         <dialog class="business-image-dialog" id="businessImageDialog" aria-labelledby="businessImageDialogTitle"><div class="business-image-dialog-card"><div class="business-image-dialog-header"><div><p class="eyebrow">Catálogo</p><h3 id="businessImageDialogTitle">Foto del catálogo</h3></div><button class="admin-info-dialog-close" id="businessImageDialogClose" type="button" aria-label="Cerrar imagen">×</button></div><figure class="business-image-dialog-figure"><img id="businessDialogImage" alt="Imagen ampliada del catálogo" /><figcaption id="businessImageDialogCaption"></figcaption></figure></div></dialog>
         <dialog class="business-detail-dialog" id="businessDetailDialog" aria-labelledby="businessDetailTitle"><div id="businessDetailContent"></div></dialog>
+        <dialog class="story-media-dialog" id="storyMediaDialog" aria-labelledby="storyMediaDialogTitle">
+          <div class="story-media-dialog-card">
+            <header class="story-media-dialog-header">
+              <div><p class="eyebrow">Historias de la red</p><h2 id="storyMediaDialogTitle">Historia</h2><p id="storyMediaDialogMeta"></p></div>
+              <button class="story-media-dialog-close" id="storyMediaDialogClose" type="button" aria-label="Cerrar historia">×</button>
+            </header>
+            <div class="story-media-dialog-content" id="storyMediaDialogContent"></div>
+            <p class="story-media-dialog-caption" id="storyMediaDialogCaption"></p>
+          </div>
+        </dialog>
 
         <section class="admin-dashboard" id="adminDashboard" hidden>
           <aside class="admin-sidebar">
@@ -111,6 +121,13 @@
         </section>
 
         <section class="tab-panel stories-page" id="storiesPanel" hidden>
+          <div class="stories-page-user-block">
+            <span class="stories-page-user-kicker">Tu historia</span>
+            <div class="stories-page-user-header" id="storiesPageUserHeader">
+              <div class="stories-page-user-avatar" id="storiesPageUserAvatar" role="img" aria-label="Miniatura de historia de la cuenta">M</div>
+              <span id="storiesPageUserLabel">Historia de la cuenta</span>
+            </div>
+          </div>
           <div class="stories-heading stories-page-heading">
             <div><h2>Historias de la red</h2></div>
             <div class="stories-heading-actions"><span class="stories-duration"><span class="stories-live-dot"></span>24 horas</span><button class="stories-publish-button" type="button" data-publish-story>+ Publicar historia</button></div>
