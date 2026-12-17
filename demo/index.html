@@ -13,7 +13,7 @@
       <header class="topbar">
         <a class="brand" href="#inicio" aria-label="Michelada inicio"><span class="brand-mark">M</span><span>Michelada</span></a>
         <div class="network-status"><span class="online-dot"></span> Red local · 5 GHz</div>
-        <button class="profile-button" id="profileButton" type="button">Entrar</button>
+        <button class="profile-button" id="profileButton" type="button" hidden aria-hidden="true">Entrar</button>
       </header>
 
       <main>
@@ -38,15 +38,15 @@
         </section>
 
         <section class="app-content" id="appContent" hidden>
-          <div class="section-heading"><div><p class="eyebrow">Bienvenido</p><h2 id="greeting">Michelada</h2></div><span class="session-pill" id="sessionPill">Modo local</span></div>
+          <div class="section-heading"><div><h2 id="greeting">Michelada</h2></div></div>
           <div class="stories-strip">
             <div class="stories-heading">
-              <div><p class="eyebrow">Ahora mismo</p><h3>Historias de la red</h3></div>
+              <div><h3>Historias de la red</h3></div>
               <div class="stories-heading-actions"><span class="stories-duration"><span class="stories-live-dot"></span>24 horas</span><button class="stories-publish-button" type="button" data-publish-story>+ Publicar historia</button></div>
             </div>
             <div class="horizontal-carousel"><button class="rail-arrow rail-arrow-prev" type="button" data-scroll-target="storyList" data-scroll-direction="-1" aria-label="Ver historias anteriores">‹</button><div class="story-list" id="storyList"></div><button class="rail-arrow rail-arrow-next" type="button" data-scroll-target="storyList" data-scroll-direction="1" aria-label="Ver más historias">›</button></div>
           </div>
-          <div class="section-heading compact"><h3>Descubre lo que pasa hoy</h3></div>
+          <div class="section-heading compact category-section-heading"><h3>Que quieres hacer hoy</h3></div>
           <div class="horizontal-carousel"><button class="rail-arrow rail-arrow-prev" type="button" data-scroll-target="categoryList" data-scroll-direction="-1" aria-label="Ver categorías anteriores">‹</button><div class="category-list" id="categoryList"></div><button class="rail-arrow rail-arrow-next" type="button" data-scroll-target="categoryList" data-scroll-direction="1" aria-label="Ver más categorías">›</button></div>
           <div class="business-grid" id="businessGrid"></div>
         </section>
@@ -112,7 +112,7 @@
 
         <section class="tab-panel stories-page" id="storiesPanel" hidden>
           <div class="stories-heading stories-page-heading">
-            <div><p class="eyebrow">Ahora mismo</p><h2>Historias de la red</h2></div>
+            <div><h2>Historias de la red</h2></div>
             <div class="stories-heading-actions"><span class="stories-duration"><span class="stories-live-dot"></span>24 horas</span><button class="stories-publish-button" type="button" data-publish-story>+ Publicar historia</button></div>
           </div>
           <div class="story-grid" id="storiesPanelList"></div>
@@ -143,12 +143,22 @@
           <form class="profile-edit-form" id="profileEditForm" hidden>
             <div class="profile-edit-header"><div><p class="eyebrow">Personaliza tu cuenta</p><h3>Editar perfil</h3></div><button class="profile-edit-close" id="cancelProfileEditButton" type="button" aria-label="Cerrar edición de perfil">×</button></div>
             <label>Nombre de usuario<input id="profileNameInput" maxlength="80" autocomplete="name" required /></label>
-            <fieldset class="avatar-picker"><legend>Avatar</legend><div class="avatar-options"><button type="button" class="avatar-option" data-avatar-choice="M" aria-label="Avatar M">M</button><button type="button" class="avatar-option" data-avatar-choice="A" aria-label="Avatar A">A</button><button type="button" class="avatar-option" data-avatar-choice="C" aria-label="Avatar C">C</button><button type="button" class="avatar-option" data-avatar-choice="✦" aria-label="Avatar estrella">✦</button><button type="button" class="avatar-option" data-avatar-choice="☀" aria-label="Avatar sol">☀</button><button type="button" class="avatar-option" data-avatar-choice="🌴" aria-label="Avatar palmera">🌴</button></div><div class="avatar-upload-actions"><button class="outline-button" id="profileUploadAvatarButton" type="button">Subir foto</button><button class="outline-button" id="profileCaptureAvatarButton" type="button">Abrir cámara</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden /><input id="profileAvatarCameraFile" type="file" accept="image/jpeg,image/png,image/webp,image/gif" capture="environment" hidden /></div><small class="form-hint" id="profileAvatarUploadStatus">Elige una imagen desde el dispositivo o usa la cámara.</small></fieldset>
+            <fieldset class="avatar-picker"><legend>Avatar</legend><div class="avatar-options"><button type="button" class="avatar-option" data-avatar-choice="M" aria-label="Avatar M">M</button><button type="button" class="avatar-option" data-avatar-choice="A" aria-label="Avatar A">A</button><button type="button" class="avatar-option" data-avatar-choice="C" aria-label="Avatar C">C</button><button type="button" class="avatar-option" data-avatar-choice="✦" aria-label="Avatar estrella">✦</button><button type="button" class="avatar-option" data-avatar-choice="☀" aria-label="Avatar sol">☀</button><button type="button" class="avatar-option" data-avatar-choice="🌴" aria-label="Avatar palmera">🌴</button></div><div class="avatar-upload-actions"><button class="outline-button" id="profileUploadAvatarButton" type="button">Subir foto</button><button class="outline-button" id="profileCaptureAvatarButton" type="button">Abrir cámara</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden /><input id="profileAvatarCameraFile" class="camera-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" capture="environment" /></div><small class="form-hint" id="profileAvatarUploadStatus" hidden>Elige una imagen desde el dispositivo o usa la cámara.</small></fieldset>
             <fieldset class="profile-notification-preferences"><legend>Avisos de mensajes</legend><label class="profile-preference-option"><span><strong>Sonido de alerta</strong><small>Reproduce un aviso al recibir mensajes nuevos.</small></span><input id="profileSoundNotifications" type="checkbox" /></label><label class="profile-preference-option"><span><strong>Vibración</strong><small>Vibra si el dispositivo y el navegador lo permiten.</small></span><input id="profileVibrationNotifications" type="checkbox" /></label></fieldset><div class="profile-password-fields"><label>Clave actual<input id="profileCurrentPassword" type="password" autocomplete="current-password" placeholder="Necesaria para cambiarla" /></label><label>Nueva clave de registro<input id="profileNewPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Mínimo 8 caracteres" /></label></div>
             <div class="profile-edit-actions"><button class="primary-button" type="submit">Guardar cambios</button><button class="outline-button" id="cancelProfileEditButtonSecondary" type="button">Cancelar</button></div>
             <p class="form-message" id="profileEditMessage" role="status"></p>
           </form>
         </section>
+        <dialog class="story-publish-dialog" id="storyPublishDialog" aria-labelledby="storyPublishTitle">
+          <form class="story-publish-form" id="storyPublishForm">
+            <div class="story-publish-header"><div><p class="eyebrow">Historias de la red</p><h2 id="storyPublishTitle">Publicar historia</h2><p>Tu historia estará visible durante 24 horas.</p></div><button class="profile-edit-close" id="storyPublishClose" type="button" aria-label="Cerrar publicación">×</button></div>
+            <label>Texto de la historia<textarea id="storyPublishText" maxlength="240" rows="3" placeholder="Comparte una novedad con tu comunidad…" required></textarea></label>
+            <label>Imagen opcional<input id="storyPublishImage" type="file" accept="image/jpeg,image/png,image/webp,image/gif" /></label>
+            <small class="form-hint">Puedes publicar solo texto o añadir una imagen JPG, PNG, WEBP o GIF.</small>
+            <p class="form-message" id="storyPublishMessage" role="status"></p>
+            <div class="story-publish-actions"><button class="outline-button" id="storyPublishCancel" type="button">Cancelar</button><button class="primary-button" id="storyPublishSubmit" type="submit">Publicar historia</button></div>
+          </form>
+        </dialog>
       </main>
 
       <button class="scroll-top-button" id="scrollTopButton" type="button" aria-label="Volver al inicio" title="Volver al inicio" hidden>↑</button><nav class="bottom-nav" hidden aria-label="Navegación principal"><button class="active" data-tab="home">⌂<span>Inicio</span></button><button data-tab="admin-office" id="adminOfficeNav" hidden>⌂<span>Centro</span></button><button data-tab="stories">◉<span>Historias</span></button><button data-tab="internet" id="businessEditNav">◌<span>Internet</span></button><button data-tab="messages" aria-label="Mensajes">✉<span>Mensajes</span><b class="message-unread-badge" id="messageUnreadBadge" hidden>0</b></button><button data-tab="profile">◯<span>Perfil</span></button></nav>

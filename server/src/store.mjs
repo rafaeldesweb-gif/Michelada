@@ -386,6 +386,18 @@ export const createMemoryStore = async () => {
       state.ratings.set(`${businessId}:${userId}`, rating);
       return (await this.listBusinesses(userId)).find((business) => business.id === businessId);
     },
+    async createStory({ userId, text, photoUrl = '' }) {
+      const businessId = state.businessOwners.get(userId);
+      const business = state.businesses.find((item) => item.id === businessId);
+      const subscription = businessId ? state.businessSubscriptions.get(businessId) : null;
+      const plan = subscription ? state.businessPlans.find((item) => item.id === subscription.planId) : null;
+      if (!business) throw new Error('BUSINESS_NOT_ASSIGNED');
+      if (!plan || !subscription || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) throw new Error('BUSINESS_PLAN_REQUIRED');
+      if (!plan.includesStories) throw new Error('STORIES_NOT_INCLUDED');
+      const story = { id: newId(), businessId: business.id, name: business.title || business.name, text: text.trim(), photoUrl: photoUrl || business.photoUrl || '', category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() };
+      state.stories.unshift(story);
+      return { ...story };
+    },
     async listStories() { return state.stories.filter((story) => story.expiresAt > now()); },
     async listPlans() { return state.plans; },
     async listBusinessPlans() { return state.businessPlans; },

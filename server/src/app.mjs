@@ -66,6 +66,7 @@ const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', '
 const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), categoryId: z.string().trim().max(40).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
 const businessMenuItemSchema = z.object({ label: z.string().trim().max(80).optional().or(z.literal('')), categoryId: z.string().trim().max(40).optional().or(z.literal('')), name: z.string().trim().max(120), description: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
 const businessContentSchema = z.object({ title: z.string().trim().min(2).max(160), bannerLabel: z.string().trim().max(80).optional().or(z.literal('')), slogan: z.string().trim().max(120), description: z.string().trim().max(500), address: z.string().trim().max(240), phone: z.string().trim().max(40), hours: z.string().trim().max(100), priceRange: z.string().trim().max(10), bannerUrl: z.string().trim().max(500).optional().or(z.literal('')), photos: z.array(businessContentItemSchema).max(50).default([]), videos: z.array(businessContentItemSchema).max(10).default([]), menuItems: z.array(businessMenuItemSchema).max(50).default([]) });
+const storySchema = z.object({ text: z.string().trim().min(1).max(240), photoUrl: z.string().regex(/^\/uploads\/story-[a-f0-9-]+\.(?:jpg|jpeg|png|webp|gif)$/).optional().or(z.literal('')) });
 const avatarMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' });
 const messageMediaMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/wav': 'wav' });
 const avatarHasValidSignature = (buffer, mimeType) => {
@@ -264,6 +265,17 @@ export const createApp = ({ store, paypal = null, router = null }) => {
       return sendError(res, 500, 'RATING_FAILED', 'No se pudo guardar la puntuación');
     }
   });
+  app.post('/api/stories', authenticate, requireRole('BUSINESS'), async (req, res) => {
+    const parsed = storySchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_STORY', 'Escribe una historia de hasta 240 caracteres');
+    try { return res.status(201).json({ story: await store.createStory({ userId: req.auth.user.id, ...parsed.data }) }); }
+    catch (error) {
+      if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Esta cuenta no tiene un negocio asignado');
+      if (error.message === 'BUSINESS_PLAN_REQUIRED') return sendError(res, 400, error.message, 'El negocio necesita un plan activo para publicar historias');
+      if (error.message === 'STORIES_NOT_INCLUDED') return sendError(res, 400, error.message, 'El plan actual no incluye historias');
+      throw error;
+    }
+  });
   app.get('/api/stories', async (_req, res) => res.json({ stories: await store.listStories() }));
   app.get('/api/internet/plans', async (_req, res) => res.json({ plans: await store.listPlans(), currency: 'USD' }));
   app.get('/api/business/plans', async (_req, res) => res.json({ plans: await store.listBusinessPlans(), currency: 'USD', pricing: 'Por definir' }));
@@ -285,6 +297,24 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     } catch (error) {
       if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Este perfil todavía no tiene un negocio asignado');
       return sendError(res, 500, 'MEDIA_UPLOAD_FAILED', 'No se pudo guardar el archivo');
+    }
+  });
+  app.post('/api/stories/media/upload', authenticate, requireRole('BUSINESS'), express.raw({ type: 'image/*', limit: '5mb' }), async (req, res) => {
+    const mimeType = req.get('content-type')?.split(';')[0].trim();
+    const extension = avatarMimeTypes[mimeType];
+    if (!extension || !Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'INVALID_STORY_MEDIA', 'Selecciona una imagen JPG, PNG, WEBP o GIF');
+    if (!avatarHasValidSignature(req.body, mimeType)) return sendError(res, 400, 'INVALID_STORY_MEDIA', 'El archivo no contiene una imagen válida');
+    let filename = '';
+    try {
+      await store.businessDashboard(req.auth.user.id);
+      filename = `story-${randomUUID()}.${extension}`;
+      await writeFile(path.join(uploadDirectory, filename), req.body, { flag: 'wx' });
+      return res.status(201).json({ url: `/uploads/${filename}`, mimeType, bytes: req.body.length });
+    } catch (error) {
+      if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Esta cuenta no tiene un negocio asignado');
+      if (error.message === 'BUSINESS_PLAN_REQUIRED') return sendError(res, 400, error.message, 'El negocio necesita un plan activo para publicar historias');
+      if (filename) await unlink(path.join(uploadDirectory, filename)).catch(() => {});
+      return sendError(res, 500, 'STORY_MEDIA_UPLOAD_FAILED', 'No se pudo guardar la imagen de la historia');
     }
   });
   app.put('/api/business/dashboard', authenticate, requireRole('BUSINESS'), async (req, res) => {

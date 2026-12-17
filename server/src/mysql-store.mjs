@@ -234,7 +234,22 @@ export const createMysqlStore = async (url) => {
       `, [newId(), businessId, userId, score]);
       return (await this.listBusinesses(userId)).find((business) => business.id === businessId);
     },
-    async listStories() { const [rows] = await pool.execute('SELECT s.id, s.business_id AS businessId, s.name, s.text, s.expires_at AS expiresAt, b.photo_url AS photoUrl, b.category FROM stories s LEFT JOIN businesses b ON b.id = s.business_id WHERE s.expires_at > UTC_TIMESTAMP() ORDER BY s.created_at DESC'); return rows.map((row) => ({ ...row, expiresAt: iso(row.expiresAt) })); },
+    async createStory({ userId, text, photoUrl = '' }) {
+      const [[owner]] = await pool.execute(`SELECT b.id AS businessId, COALESCE(b.title, b.name) AS name, b.photo_url AS businessPhotoUrl, b.category, s.plan_id AS planId, bp.includes_stories AS includesStories
+        FROM business_owners o
+        JOIN businesses b ON b.id = o.business_id AND b.active = 1
+        LEFT JOIN business_subscriptions s ON s.business_id = b.id AND s.status = 'ACTIVE' AND s.ends_at > UTC_TIMESTAMP()
+        LEFT JOIN business_plans bp ON bp.id = s.plan_id AND bp.active = 1
+        WHERE o.user_id = ? LIMIT 1`, [userId]);
+      if (!owner) throw new Error('BUSINESS_NOT_ASSIGNED');
+      if (!owner.planId) throw new Error('BUSINESS_PLAN_REQUIRED');
+      if (!owner.includesStories) throw new Error('STORIES_NOT_INCLUDED');
+      const id = newId();
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await pool.execute('INSERT INTO stories (id, business_id, name, text, photo_url, expires_at) VALUES (?, ?, ?, ?, NULLIF(?, \'\'), ?)', [id, owner.businessId, owner.name, text.trim(), photoUrl || owner.businessPhotoUrl || '', expiresAt]);
+      return { id, businessId: owner.businessId, name: owner.name, text: text.trim(), photoUrl: photoUrl || owner.businessPhotoUrl || '', category: owner.category, expiresAt: expiresAt.toISOString() };
+    },
+    async listStories() { const [rows] = await pool.execute('SELECT s.id, s.business_id AS businessId, s.name, s.text, s.photo_url AS photoUrl, s.expires_at AS expiresAt, b.category FROM stories s LEFT JOIN businesses b ON b.id = s.business_id WHERE s.expires_at > UTC_TIMESTAMP() ORDER BY s.created_at DESC'); return rows.map((row) => ({ ...row, expiresAt: iso(row.expiresAt) })); },
     async listPlans() { const [rows] = await pool.execute('SELECT id, name, price_usd_cents AS priceUsdCents, duration_hours AS durationHours, megabytes, bandwidth_mbps AS bandwidthMbps FROM internet_plans WHERE active = 1 ORDER BY sort_order'); return rows.map((row) => ({ ...row, priceUsdCents: Number(row.priceUsdCents), durationHours: Number(row.durationHours), megabytes: Number(row.megabytes), bandwidthMbps: Number(row.bandwidthMbps) })); },
     async listBusinessPlans() { const [rows] = await pool.execute('SELECT id, name, description, billing_period, max_photos, max_banners, max_photo_text_chars, max_menu_items, max_videos, internet_gigabytes, includes_internal_messages, includes_stories, editable_content, allows_business_calls, allows_user_calls, features_json, price_usd_cents FROM business_plans WHERE active = 1 ORDER BY sort_order'); return rows.map(businessPlanFromRow); },
     async listPromoPlans() { const [rows] = await pool.execute('SELECT id, name, price_usd_cents AS priceUsdCents, duration_days AS durationDays FROM promo_plans WHERE active = 1 ORDER BY sort_order'); return rows.map((row) => ({ ...row, priceUsdCents: Number(row.priceUsdCents), durationDays: Number(row.durationDays) })); },

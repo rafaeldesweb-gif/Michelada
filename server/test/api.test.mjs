@@ -189,6 +189,15 @@ test('business dashboard follows the assigned plan and saves photos or menu cont
   const updated = await update.json();
   assert.equal(updated.content.menuItems[0].name, 'Hamburguesa Caribe');
   assert.equal(updated.content.menuItems[0].categoryId, dashboard.business.categoryId);
+  const storyImageUpload = await fetch(`${base}/api/stories/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' }, body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) });
+  assert.equal(storyImageUpload.status, 201);
+  const storyImage = await storyImageUpload.json();
+  assert.match(storyImage.url, /^\/uploads\/story-/);
+  const storyResponse = await fetch(`${base}/api/stories`, { method: 'POST', headers, body: JSON.stringify({ text: 'Novedad de hoy en Terraza Demo', photoUrl: storyImage.url }) });
+  assert.equal(storyResponse.status, 201);
+  const storyData = await storyResponse.json();
+  assert.equal(storyData.story.text, 'Novedad de hoy en Terraza Demo');
+  assert.equal(storyData.story.photoUrl, storyImage.url);
 }));
 
 test('public business detail selects catalog or menu presentation', async () => withServer(async (base) => {

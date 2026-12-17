@@ -33,7 +33,7 @@ const migrations = [
   '009_business_content_editing.sql', '010_promo_video_expiration.sql', '011_business_content_labels.sql', '012_user_profile.sql',
   '013_admin_catalog_settings.sql', '014_network_settings.sql', '015_office_expenses.sql', '016_office_expense_period.sql',
   '017_message_thread_hides.sql', '019_user_contact_codes.sql', '020_message_thread_reads.sql', '021_business_plan_name.sql',
-  '022_business_item_categories.sql', '023_business_avatars.sql',
+  '022_business_item_categories.sql', '023_business_avatars.sql', '024_office_expense_recurring.sql', '025_story_media.sql',
 ];
 
 /*
