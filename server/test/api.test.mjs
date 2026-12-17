@@ -171,50 +171,62 @@ test('demo business access selects a user for the requested subscription plan', 
   assert.equal(data.user.email, 'demo.negocio.vip@michelada.local');
 }));
 
-test('business dashboard follows the assigned plan and saves photos or menu content', async () => withServer(async (base) => {
+test('business dashboard follows the assigned plan and saves catalog content', async () => withServer(async (base) => {
   const access = await fetch(`${base}/api/demo/access`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: 'BUSINESS', planId: 'bisness' }) });
   const { token } = await access.json();
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
   const dashboard = await (await fetch(`${base}/api/business/dashboard`, { headers })).json();
   assert.equal(dashboard.plan.id, 'bisness');
-  assert.equal(dashboard.contentMode, 'MENU');
+  assert.equal(dashboard.contentMode, 'PHOTOS');
   const imageUpload = await fetch(`${base}/api/business/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' }, body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) });
   assert.equal(imageUpload.status, 201);
   assert.match((await imageUpload.json()).url, /^\/uploads\/business-/);
   const videoUpload = await fetch(`${base}/api/business/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'video/mp4' }, body: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]) });
   assert.equal(videoUpload.status, 201);
   assert.match((await videoUpload.json()).url, /\.mp4$/);
-  const update = await fetch(`${base}/api/business/dashboard`, { method: 'PUT', headers, body: JSON.stringify({ title: 'Terraza Demo', slogan: 'Sabor frente al mar', description: 'Carta local', address: 'Malecón 1', phone: '+58 412 000 0000', hours: '08:00-22:00', priceRange: '$$', bannerUrl: 'https://images.unsplash.com/demo', photos: [], videos: [{ url: 'https://storage.googleapis.com/coverr-main/mp4/Mt_Baker.mp4', title: 'Presentación', text: '' }], menuItems: [{ name: 'Hamburguesa Caribe', description: 'Con queso y salsa de la casa', priceText: '$8.00' }] }) });
+  const update = await fetch(`${base}/api/business/dashboard`, { method: 'PUT', headers, body: JSON.stringify({ title: 'Terraza Demo', slogan: 'Sabor frente al mar', description: 'Carta local', address: 'Malecón 1', phone: '+58 412 000 0000', hours: '08:00-22:00', priceRange: '', bannerUrl: 'https://images.unsplash.com/demo', photos: [{ url: 'https://images.unsplash.com/catalog-demo', title: 'Hamburguesa Caribe', priceText: '$8.00', text: 'Con queso y salsa de la casa' }], videos: [{ url: 'https://storage.googleapis.com/coverr-main/mp4/Mt_Baker.mp4', title: 'Presentación', text: '' }], menuItems: [{ name: 'No se debe guardar', description: 'Contenido retirado', priceText: '$8.00' }] }) });
   assert.equal(update.status, 200);
   const updated = await update.json();
-  assert.equal(updated.content.menuItems[0].name, 'Hamburguesa Caribe');
-  assert.equal(updated.content.menuItems[0].categoryId, dashboard.business.categoryId);
+  assert.equal(updated.content.photos[0].title, 'Hamburguesa Caribe');
+  assert.equal(updated.content.photos[0].priceText, '$8.00');
+  assert.equal(updated.content.photos[0].categoryId, dashboard.business.categoryId);
+  assert.equal(updated.content.menuItems, undefined);
   const storyImageUpload = await fetch(`${base}/api/stories/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' }, body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) });
   assert.equal(storyImageUpload.status, 201);
   const storyImage = await storyImageUpload.json();
   assert.match(storyImage.url, /^\/uploads\/story-/);
-  const storyResponse = await fetch(`${base}/api/stories`, { method: 'POST', headers, body: JSON.stringify({ text: 'Novedad de hoy en Terraza Demo', photoUrl: storyImage.url }) });
+  const storyVideoUpload = await fetch(`${base}/api/stories/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'video/mp4' }, body: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]) });
+  assert.equal(storyVideoUpload.status, 201);
+  const storyVideo = await storyVideoUpload.json();
+  assert.equal(storyVideo.mediaKind, 'VIDEO');
+  const storyResponse = await fetch(`${base}/api/stories`, { method: 'POST', headers, body: JSON.stringify({ title: 'Promo de hoy', text: 'Novedad hoy', photoUrl: storyImage.url, mediaKind: 'IMAGE' }) });
   assert.equal(storyResponse.status, 201);
   const storyData = await storyResponse.json();
-  assert.equal(storyData.story.text, 'Novedad de hoy en Terraza Demo');
+  assert.equal(storyData.story.title, 'Promo de hoy');
+  assert.equal(storyData.story.text, 'Novedad hoy');
   assert.equal(storyData.story.photoUrl, storyImage.url);
+  assert.equal(storyData.story.mediaKind, 'IMAGE');
+  const mediaOnlyStory = await fetch(`${base}/api/stories`, { method: 'POST', headers, body: JSON.stringify({ title: '', text: '', photoUrl: storyVideo.url, mediaKind: 'VIDEO' }) });
+  assert.equal(mediaOnlyStory.status, 201);
+  const mediaOnlyData = await mediaOnlyStory.json();
+  assert.equal(mediaOnlyData.story.title, '');
+  assert.equal(mediaOnlyData.story.text, '');
+  assert.equal(mediaOnlyData.story.mediaKind, 'VIDEO');
+  const invalidStory = await fetch(`${base}/api/stories`, { method: 'POST', headers, body: JSON.stringify({ title: 'Promo', text: 'x'.repeat(121), mediaKind: 'TEXT' }) });
+  assert.equal(invalidStory.status, 400);
 }));
 
-test('public business detail selects catalog or menu presentation', async () => withServer(async (base) => {
+test('public business detail always uses the catalog presentation', async () => withServer(async (base) => {
   const feed = await (await fetch(`${base}/api/feed`)).json();
-  const catalog = await fetch(`${base}/api/businesses/${feed.businesses[0].id}`);
-  assert.equal(catalog.status, 200);
-  const catalogData = await catalog.json();
-  assert.equal(catalogData.contentMode, 'PHOTOS');
-  assert.ok(catalogData.content.bannerUrl);
-  assert.ok(Array.isArray(catalogData.content.photos));
-
-  const menu = await fetch(`${base}/api/businesses/${feed.businesses[3].id}`);
-  assert.equal(menu.status, 200);
-  const menuData = await menu.json();
-  assert.equal(menuData.contentMode, 'MENU');
-  assert.equal(menuData.plan.id, 'bisness');
-  assert.ok(Array.isArray(menuData.content.menuItems));
+  for (const business of feed.businesses) {
+    const catalog = await fetch(`${base}/api/businesses/${business.id}`);
+    assert.equal(catalog.status, 200);
+    const catalogData = await catalog.json();
+    assert.equal(catalogData.contentMode, 'PHOTOS');
+    assert.ok(catalogData.content.bannerUrl);
+    assert.ok(Array.isArray(catalogData.content.photos));
+    assert.equal(catalogData.content.menuItems, undefined);
+  }
 
   const missing = await fetch(`${base}/api/businesses/not-a-business`);
   assert.equal(missing.status, 404);
@@ -392,7 +404,7 @@ test('business subscription plans expose the requested limits', async () => with
   assert.deepEqual(plans.map((plan) => plan.maxPhotos), [5, 10, 20, 30, 50]);
   assert.deepEqual(plans.map((plan) => plan.maxVideos), [0, 1, 3, 5, 10]);
   assert.deepEqual(plans.map((plan) => plan.internetGigabytes), [0, 0, 20, 30, 50]);
-  assert.equal(plans[2].maxMenuItems, 20);
+  assert.equal(plans[2].maxMenuItems, 0);
   assert.equal(plans[4].allowsUserCalls, true);
 }));
 

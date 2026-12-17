@@ -33,7 +33,7 @@ const migrations = [
   '009_business_content_editing.sql', '010_promo_video_expiration.sql', '011_business_content_labels.sql', '012_user_profile.sql',
   '013_admin_catalog_settings.sql', '014_network_settings.sql', '015_office_expenses.sql', '016_office_expense_period.sql',
   '017_message_thread_hides.sql', '019_user_contact_codes.sql', '020_message_thread_reads.sql', '021_business_plan_name.sql',
-  '022_business_item_categories.sql', '023_business_avatars.sql', '024_office_expense_recurring.sql', '025_story_media.sql',
+  '022_business_item_categories.sql', '023_business_avatars.sql', '024_office_expense_recurring.sql', '025_story_media.sql', '026_story_titles_and_media.sql',
 ];
 
 /*
@@ -120,12 +120,9 @@ try {
     await connection.execute('INSERT INTO admin_payments (id, operation_id, admin_user_id, sale_type, business_id, plan_id, payment_method, amount_cents, paid_at) VALUES (?, ?, ?, "BUSINESS_PLAN", ?, ?, ?, ?, DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY))', [uuid(`seed-business-payment-record:${business.id}`), operationId, adminUserId, business.id, owner.planId, ['CASH', 'CARD', 'TRANSFER'][businessIndex % 3], { basico: 2500, impulso: 5000, bisness: 10000, vip: 15000, elite: 25000 }[owner.planId], businessIndex + 1]);
 
     for (const [contentIndex, media] of business.media.entries()) {
-      await connection.execute('INSERT INTO business_content_items (id, business_id, content_kind, url, label, category_id, title, body, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [uuid(`content:${business.id}:${media.id}`), business.id, media.mediaKind === 'VIDEO' ? 'VIDEO' : 'PHOTO', media.url, media.mediaKind === 'VIDEO' ? 'Vídeo promocional' : 'Foto del catálogo', business.categoryId, media.mediaKind === 'VIDEO' ? 'Presentación del negocio' : `${business.name} · foto ${contentIndex + 1}`, media.mediaKind === 'VIDEO' ? '' : business.description, contentIndex + 1]);
+      await connection.execute('INSERT INTO business_content_items (id, business_id, content_kind, url, label, category_id, title, body, price_text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [uuid(`content:${business.id}:${media.id}`), business.id, media.mediaKind === 'VIDEO' ? 'VIDEO' : 'PHOTO', media.url, media.mediaKind === 'VIDEO' ? 'Vídeo promocional' : 'Foto del catálogo', business.categoryId, media.mediaKind === 'VIDEO' ? 'Presentación del negocio' : `${business.name} · foto ${contentIndex + 1}`, media.mediaKind === 'VIDEO' ? '' : business.description, media.mediaKind === 'VIDEO' ? null : media.priceText || null, contentIndex + 1]);
     }
-    for (const [menuIndex, item] of business.menuItems.entries()) {
-      await connection.execute('INSERT INTO business_content_items (id, business_id, content_kind, url, label, category_id, title, body, price_text, sort_order) VALUES (?, ?, "MENU", NULL, ?, ?, ?, ?, ?, ?)', [uuid(`menu:${business.id}:${menuIndex}`), business.id, item.label, item.categoryId, item.name, item.description, item.priceText, menuIndex + 1]);
-    }
-    await connection.execute('INSERT INTO stories (id, business_id, name, text, expires_at) VALUES (?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY))', [uuid(`story:${business.id}`), business.id, business.name, business.story.text]);
+      await connection.execute('INSERT INTO stories (id, business_id, name, title, text, photo_url, media_kind, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY))', [uuid(`story:${business.id}`), business.id, business.name, business.story.title || business.story.text, business.story.text, business.story.photoUrl || business.photoUrl || '', 'IMAGE']);
   }
 
   for (const rating of createSeedRatings(businesses)) {

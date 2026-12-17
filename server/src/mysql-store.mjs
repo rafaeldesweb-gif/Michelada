@@ -208,8 +208,8 @@ export const createMysqlStore = async (url) => {
       const plans = await this.listBusinessPlans();
       const plan = plans.find((item) => item.id === subscription?.planId) || null;
       const [items] = await pool.execute('SELECT i.id, i.content_kind AS contentKind, i.url, i.label, i.category_id AS categoryId, c.name AS categoryName, i.title, i.body AS text, i.price_text AS priceText, i.sort_order AS sortOrder FROM business_content_items i LEFT JOIN categories c ON c.id = i.category_id WHERE i.business_id = ? AND i.active = 1 ORDER BY i.content_kind, i.sort_order, i.created_at', [businessId]);
-      const contentMode = plan?.maxMenuItems && subscription?.contentMode === 'MENU' ? 'MENU' : 'PHOTOS';
-      const content = { title: business.title, bannerLabel: business.bannerLabel || 'Presentación del negocio', slogan: business.slogan || business.description || '', description: business.description || business.detail || '', address: business.address || '', phone: business.phone || '', hours: business.hours || '', priceRange: business.priceRange || '$', bannerUrl: business.photoUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO'), menuItems: items.filter((item) => item.contentKind === 'MENU').map((item) => ({ label: item.label || '', categoryId: item.categoryId || '', categoryName: item.categoryName || '', name: item.title || '', description: item.text || '', priceText: item.priceText || '' })) };
+      const contentMode = 'PHOTOS';
+      const content = { title: business.title, bannerLabel: business.bannerLabel || 'Presentación del negocio', slogan: business.slogan || business.description || '', description: business.description || business.detail || '', address: business.address || '', phone: business.phone || '', hours: business.hours || '', priceRange: business.priceRange || '$', bannerUrl: business.photoUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO') };
       return { business, plan: plan ? { id: plan.id, name: plan.name } : null, contentMode, content };
     },
     async listTopBusinesses(userId = null, limit = 20) {
@@ -234,7 +234,7 @@ export const createMysqlStore = async (url) => {
       `, [newId(), businessId, userId, score]);
       return (await this.listBusinesses(userId)).find((business) => business.id === businessId);
     },
-    async createStory({ userId, text, photoUrl = '' }) {
+    async createStory({ userId, title = '', text = '', photoUrl = '', mediaKind = 'TEXT' }) {
       const [[owner]] = await pool.execute(`SELECT b.id AS businessId, COALESCE(b.title, b.name) AS name, b.photo_url AS businessPhotoUrl, b.category, s.plan_id AS planId, bp.includes_stories AS includesStories
         FROM business_owners o
         JOIN businesses b ON b.id = o.business_id AND b.active = 1
@@ -246,10 +246,10 @@ export const createMysqlStore = async (url) => {
       if (!owner.includesStories) throw new Error('STORIES_NOT_INCLUDED');
       const id = newId();
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-      await pool.execute('INSERT INTO stories (id, business_id, name, text, photo_url, expires_at) VALUES (?, ?, ?, ?, NULLIF(?, \'\'), ?)', [id, owner.businessId, owner.name, text.trim(), photoUrl || owner.businessPhotoUrl || '', expiresAt]);
-      return { id, businessId: owner.businessId, name: owner.name, text: text.trim(), photoUrl: photoUrl || owner.businessPhotoUrl || '', category: owner.category, expiresAt: expiresAt.toISOString() };
+      await pool.execute('INSERT INTO stories (id, business_id, name, title, text, photo_url, media_kind, expires_at) VALUES (?, ?, ?, ?, ?, NULLIF(?, \'\'), ?, ?)', [id, owner.businessId, owner.name, title.trim(), text.trim(), photoUrl || owner.businessPhotoUrl || '', mediaKind, expiresAt]);
+      return { id, businessId: owner.businessId, name: owner.name, title: title.trim(), text: text.trim(), photoUrl: photoUrl || owner.businessPhotoUrl || '', mediaKind, category: owner.category, expiresAt: expiresAt.toISOString() };
     },
-    async listStories() { const [rows] = await pool.execute('SELECT s.id, s.business_id AS businessId, s.name, s.text, s.photo_url AS photoUrl, s.expires_at AS expiresAt, b.category FROM stories s LEFT JOIN businesses b ON b.id = s.business_id WHERE s.expires_at > UTC_TIMESTAMP() ORDER BY s.created_at DESC'); return rows.map((row) => ({ ...row, expiresAt: iso(row.expiresAt) })); },
+    async listStories() { const [rows] = await pool.execute("SELECT s.id, s.business_id AS businessId, s.name, COALESCE(s.title, 'Historia de la red') AS title, s.text, s.photo_url AS photoUrl, COALESCE(s.media_kind, CASE WHEN s.photo_url IS NULL OR s.photo_url = '' THEN 'TEXT' ELSE 'IMAGE' END) AS mediaKind, s.expires_at AS expiresAt, b.category FROM stories s LEFT JOIN businesses b ON b.id = s.business_id WHERE s.expires_at > UTC_TIMESTAMP() ORDER BY s.created_at DESC"); return rows.map((row) => ({ ...row, expiresAt: iso(row.expiresAt) })); },
     async listPlans() { const [rows] = await pool.execute('SELECT id, name, price_usd_cents AS priceUsdCents, duration_hours AS durationHours, megabytes, bandwidth_mbps AS bandwidthMbps FROM internet_plans WHERE active = 1 ORDER BY sort_order'); return rows.map((row) => ({ ...row, priceUsdCents: Number(row.priceUsdCents), durationHours: Number(row.durationHours), megabytes: Number(row.megabytes), bandwidthMbps: Number(row.bandwidthMbps) })); },
     async listBusinessPlans() { const [rows] = await pool.execute('SELECT id, name, description, billing_period, max_photos, max_banners, max_photo_text_chars, max_menu_items, max_videos, internet_gigabytes, includes_internal_messages, includes_stories, editable_content, allows_business_calls, allows_user_calls, features_json, price_usd_cents FROM business_plans WHERE active = 1 ORDER BY sort_order'); return rows.map(businessPlanFromRow); },
     async listPromoPlans() { const [rows] = await pool.execute('SELECT id, name, price_usd_cents AS priceUsdCents, duration_days AS durationDays FROM promo_plans WHERE active = 1 ORDER BY sort_order'); return rows.map((row) => ({ ...row, priceUsdCents: Number(row.priceUsdCents), durationDays: Number(row.durationDays) })); },
@@ -273,13 +273,13 @@ export const createMysqlStore = async (url) => {
       const plan = plans.find((item) => item.id === row.planId);
       if (!plan) throw new Error('BUSINESS_PLAN_REQUIRED');
       const [items] = await pool.execute('SELECT i.id, i.content_kind AS contentKind, i.url, i.label, i.category_id AS categoryId, c.name AS categoryName, i.title, i.body AS text, i.price_text AS priceText, i.sort_order AS sortOrder FROM business_content_items i LEFT JOIN categories c ON c.id = i.category_id WHERE i.business_id = ? AND i.active = 1 ORDER BY i.content_kind, i.sort_order, i.created_at', [row.id]);
-      const contentMode = plan.maxMenuItems && row.contentMode === 'MENU' ? 'MENU' : 'PHOTOS';
-      return { business: { id: row.id, name: row.name, title: row.title, slogan: row.slogan || row.description || '', bannerLabel: row.bannerLabel || 'Presentación del negocio', category: row.category, categoryId: row.categoryId, detail: row.detail, description: row.description, address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', photoUrl: row.bannerUrl || '', avatarUrl: row.avatarUrl || '', videoUrl: row.videoUrl || '' }, plan, contentMode, content: { title: row.title, bannerLabel: row.bannerLabel || 'Presentación del negocio', slogan: row.slogan || row.description || '', description: row.description || row.detail || '', address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', bannerUrl: row.bannerUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO'), menuItems: items.filter((item) => item.contentKind === 'MENU') } };
+      const contentMode = 'PHOTOS';
+      return { business: { id: row.id, name: row.name, title: row.title, slogan: row.slogan || row.description || '', bannerLabel: row.bannerLabel || 'Presentación del negocio', category: row.category, categoryId: row.categoryId, detail: row.detail, description: row.description, address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', photoUrl: row.bannerUrl || '', avatarUrl: row.avatarUrl || '', videoUrl: row.videoUrl || '' }, plan, contentMode, content: { title: row.title, bannerLabel: row.bannerLabel || 'Presentación del negocio', slogan: row.slogan || row.description || '', description: row.description || row.detail || '', address: row.address || '', phone: row.phone || '', hours: row.hours || '', priceRange: row.priceRange || '$', bannerUrl: row.bannerUrl || '', photos: items.filter((item) => item.contentKind === 'PHOTO'), videos: items.filter((item) => item.contentKind === 'VIDEO') } };
     },
     async updateBusinessContent({ userId, content }) {
       const current = await this.businessDashboard(userId);
-      const { plan, contentMode } = current;
-      if (content.videos.length > plan.maxVideos || (contentMode === 'PHOTOS' && content.photos.length > plan.maxPhotos) || (contentMode === 'MENU' && content.menuItems.length > plan.maxMenuItems)) throw new Error('CONTENT_LIMIT_EXCEEDED');
+      const { plan } = current;
+      if (content.videos.length > plan.maxVideos || content.photos.length > plan.maxPhotos) throw new Error('CONTENT_LIMIT_EXCEEDED');
       const [categoryRows] = await pool.execute('SELECT id, name FROM categories WHERE active = 1');
       const defaultCategory = categoryRows.find((category) => category.id === current.business.categoryId || category.name === current.business.category) || categoryRows[0];
       const resolveCategoryId = (value) => { const category = categoryRows.find((item) => item.id === value || item.name === value); if (value && !category) throw new Error('CATEGORY_NOT_FOUND'); return category?.id || defaultCategory?.id || null; };
@@ -292,7 +292,6 @@ export const createMysqlStore = async (url) => {
         const items = [
           ...content.photos.map((item, index) => ({ ...item, kind: 'PHOTO', sortOrder: index + 1 })),
           ...content.videos.map((item, index) => ({ ...item, kind: 'VIDEO', sortOrder: index + 1 })),
-          ...content.menuItems.map((item, index) => ({ url: '', label: item.label, categoryId: resolveCategoryId(item.categoryId), title: item.name, text: item.description, priceText: item.priceText, kind: 'MENU', sortOrder: index + 1 })),
         ];
         for (const item of items) await connection.execute('INSERT INTO business_content_items (id, business_id, content_kind, url, label, category_id, title, body, price_text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [newId(), businessId, item.kind, item.url || null, item.label || null, resolveCategoryId(item.categoryId), item.title || '', item.text || '', item.priceText || null, item.sortOrder]);
         await connection.commit();
@@ -335,7 +334,7 @@ export const createMysqlStore = async (url) => {
       if (!business) throw new Error('BUSINESS_NOT_FOUND');
       if (!plan) throw new Error('BUSINESS_PLAN_NOT_FOUND');
       const id = newId();
-      const assignedMode = plan.max_menu_items && contentMode === 'MENU' ? 'MENU' : 'PHOTOS';
+      const assignedMode = 'PHOTOS';
       await pool.execute('INSERT INTO business_subscriptions (id, business_id, plan_id, content_mode, starts_at, ends_at, status) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 YEAR), "ACTIVE") ON DUPLICATE KEY UPDATE plan_id = VALUES(plan_id), content_mode = VALUES(content_mode), starts_at = VALUES(starts_at), ends_at = VALUES(ends_at), status = "ACTIVE"', [id, businessId, planId, assignedMode]);
       const operationId = newId();
       await pool.execute('INSERT INTO admin_operations (id, admin_user_id, operation_type, business_id, plan_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?)', [operationId, soldBy, 'BUSINESS_PLAN', businessId, planId, JSON.stringify({ label: 'Plan de negocio vendido', detail: `${businessId} · ${planId} · ${paymentMethod} · $${(amountCents / 100).toFixed(2)}` })]);

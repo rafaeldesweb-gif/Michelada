@@ -1,0 +1,3 @@
+ALTER TABLE public.story_posts
+  ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT 'Historia de la red',
+  ADD COLUMN IF NOT EXISTS media_kind TEXT NOT NULL DEFAULT 'TEXT';

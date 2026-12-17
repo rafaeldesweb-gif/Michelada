@@ -54,7 +54,7 @@ En el Centro de operaciones, Superadmin puede abrir la sección `Configuración 
 
 El mismo Centro incluye `Tráfico y consumo de Internet`, con gráficas lineales para ancho asignado, consumo actual, promedios y picos en tramos de 7, 14 o 30 días, además de una tabla por usuario conectado con acceso a Internet. Con MySQL, los datos se calculan desde `network_traffic`; la demo local muestra lecturas representativas de las asignaciones activas.
 
-El Centro de operaciones también ofrece a Superadmin `Categorías del catálogo`: permite crear, renombrar y eliminar categorías funcionales, que pasan a ser los filtros de la revista y del directorio. No se puede eliminar una categoría que tenga negocios o productos asignados. Los negocios seleccionan la categoría de cada foto del catálogo y de cada producto del menú; en MySQL esa relación se guarda con la migración `022_business_item_categories.sql`.
+El Centro de operaciones también ofrece a Superadmin `Categorías del catálogo`: permite crear, renombrar y eliminar categorías funcionales, que pasan a ser los filtros de la revista y del directorio. No se puede eliminar una categoría que tenga negocios asignados. Los negocios seleccionan la categoría de cada foto del catálogo; en MySQL esa relación se guarda con la migración `022_business_item_categories.sql`.
 
 También incluye `Manejo y programación del router`, donde Administración puede habilitar o pausar la antena, definir su SSID, modo, canal, días, horario y zona horaria. La programación se guarda en el servidor (`router_settings` en MySQL, migración `018_router_settings.sql`); la comprobación física solo funciona al configurar el conector seguro del router.
 

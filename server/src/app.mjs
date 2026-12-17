@@ -42,7 +42,7 @@ const suspendSchema = z.object({ userId: z.string().min(1).max(80) });
 const bandwidthSchema = z.object({ userId: z.string().min(1).max(80), planId: z.string().min(1).max(40) });
 const createBusinessSchema = z.object({ name: z.string().trim().min(2).max(120), category: z.string().trim().min(2).max(60), detail: z.string().trim().min(2).max(180), address: z.string().trim().max(240).optional().or(z.literal('')), phone: z.string().trim().max(40).optional().or(z.literal('')) });
 const categorySchema = z.object({ name: z.string().trim().min(2).max(80) });
-const businessSaleSchema = z.object({ businessId: z.string().min(1).max(80), planId: z.string().min(1).max(40), contentMode: z.enum(['PHOTOS', 'MENU']).optional(), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
+const businessSaleSchema = z.object({ businessId: z.string().min(1).max(80), planId: z.string().min(1).max(40), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
 const addonSaleSchema = z.object({ businessId: z.string().min(1).max(80), addonType: z.enum(['PROMO_VIDEO', 'BANNER']), quantity: z.number().int().min(1).max(50), durationDays: z.number().int().min(1).max(3650).default(30), paymentMethod: paymentMethodSchema, amountCents: z.number().int().min(1).max(100000000) });
 const internetPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), priceUsdCents: z.number().int().min(0).max(100000000), durationHours: z.number().int().min(1).max(87600), megabytes: z.number().int().min(1).max(100000000000), bandwidthMbps: z.number().positive().max(100000).optional().default(10) });
 const businessPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().min(2).max(240), priceUsdCents: z.number().int().min(0).max(100000000), maxPhotos: z.number().int().min(0).max(500), maxMenuItems: z.number().int().min(0).max(500), maxVideos: z.number().int().min(0).max(100), internetGigabytes: z.number().int().min(0).max(10000), features: z.array(z.string().trim().min(1).max(180)).max(20) });
@@ -64,10 +64,10 @@ const routerSettingsSchema = z.object({
 const officeExpenseUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().max(240), amountCents: z.number().int().min(0).max(100000000), isRecurring: z.boolean().default(false), periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')), periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')) }).refine((data) => !data.periodStart || !data.periodEnd || data.periodStart <= data.periodEnd, { message: 'El inicio del período no puede ser posterior al final', path: ['periodEnd'] });
 const demoAccessSchema = z.object({ role: z.enum(['USER', 'BUSINESS', 'ADMIN', 'SUPERADMIN']), planId: z.enum(['basico', 'impulso', 'bisness', 'vip', 'elite']).optional() });
 const businessContentItemSchema = z.object({ url: z.string().trim().max(500).optional().or(z.literal('')), label: z.string().trim().max(80).optional().or(z.literal('')), categoryId: z.string().trim().max(40).optional().or(z.literal('')), title: z.string().trim().max(120), text: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
-const businessMenuItemSchema = z.object({ label: z.string().trim().max(80).optional().or(z.literal('')), categoryId: z.string().trim().max(40).optional().or(z.literal('')), name: z.string().trim().max(120), description: z.string().trim().max(250).optional().or(z.literal('')), priceText: z.string().trim().max(80).optional().or(z.literal('')) });
-const businessContentSchema = z.object({ title: z.string().trim().min(2).max(160), bannerLabel: z.string().trim().max(80).optional().or(z.literal('')), slogan: z.string().trim().max(120), description: z.string().trim().max(500), address: z.string().trim().max(240), phone: z.string().trim().max(40), hours: z.string().trim().max(100), priceRange: z.string().trim().max(10), bannerUrl: z.string().trim().max(500).optional().or(z.literal('')), photos: z.array(businessContentItemSchema).max(50).default([]), videos: z.array(businessContentItemSchema).max(10).default([]), menuItems: z.array(businessMenuItemSchema).max(50).default([]) });
-const storySchema = z.object({ text: z.string().trim().min(1).max(240), photoUrl: z.string().regex(/^\/uploads\/story-[a-f0-9-]+\.(?:jpg|jpeg|png|webp|gif)$/).optional().or(z.literal('')) });
+const businessContentSchema = z.object({ title: z.string().trim().min(2).max(160), bannerLabel: z.string().trim().max(80).optional().or(z.literal('')), slogan: z.string().trim().max(120), description: z.string().trim().max(500), address: z.string().trim().max(240), phone: z.string().trim().max(40), hours: z.string().trim().max(100), priceRange: z.string().trim().max(10), bannerUrl: z.string().trim().max(500).optional().or(z.literal('')), photos: z.array(businessContentItemSchema).max(50).default([]), videos: z.array(businessContentItemSchema).max(10).default([]) });
+const storySchema = z.object({ title: z.string().trim().max(80).optional().or(z.literal('')), text: z.string().trim().max(120).optional().or(z.literal('')), photoUrl: z.string().regex(/^\/uploads\/story-[a-f0-9-]+\.(?:jpg|jpeg|png|webp|gif|mp4|webm)$/).optional().or(z.literal('')), mediaKind: z.enum(['TEXT', 'IMAGE', 'VIDEO']).default('TEXT') }).refine((data) => Boolean(data.text || data.photoUrl), { message: 'Añade un texto o un archivo multimedia' });
 const avatarMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' });
+const storyMediaMimeTypes = Object.freeze({ 'image/jpeg': ['jpg', 'IMAGE'], 'image/png': ['png', 'IMAGE'], 'image/webp': ['webp', 'IMAGE'], 'image/gif': ['gif', 'IMAGE'], 'video/mp4': ['mp4', 'VIDEO'], 'video/webm': ['webm', 'VIDEO'] });
 const messageMediaMimeTypes = Object.freeze({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/wav': 'wav' });
 const avatarHasValidSignature = (buffer, mimeType) => {
   if (mimeType === 'image/jpeg') return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
@@ -267,7 +267,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   });
   app.post('/api/stories', authenticate, requireRole('BUSINESS'), async (req, res) => {
     const parsed = storySchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, 'INVALID_STORY', 'Escribe una historia de hasta 240 caracteres');
+    if (!parsed.success) return sendError(res, 400, 'INVALID_STORY', 'El texto de la historia no puede superar 120 caracteres');
     try { return res.status(201).json({ story: await store.createStory({ userId: req.auth.user.id, ...parsed.data }) }); }
     catch (error) {
       if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Esta cuenta no tiene un negocio asignado');
@@ -299,22 +299,22 @@ export const createApp = ({ store, paypal = null, router = null }) => {
       return sendError(res, 500, 'MEDIA_UPLOAD_FAILED', 'No se pudo guardar el archivo');
     }
   });
-  app.post('/api/stories/media/upload', authenticate, requireRole('BUSINESS'), express.raw({ type: 'image/*', limit: '5mb' }), async (req, res) => {
+  app.post('/api/stories/media/upload', authenticate, requireRole('BUSINESS'), express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
     const mimeType = req.get('content-type')?.split(';')[0].trim();
-    const extension = avatarMimeTypes[mimeType];
-    if (!extension || !Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'INVALID_STORY_MEDIA', 'Selecciona una imagen JPG, PNG, WEBP o GIF');
-    if (!avatarHasValidSignature(req.body, mimeType)) return sendError(res, 400, 'INVALID_STORY_MEDIA', 'El archivo no contiene una imagen válida');
+    const [extension, mediaKind] = storyMediaMimeTypes[mimeType] || [];
+    if (!extension || !Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'INVALID_STORY_MEDIA', 'Selecciona una foto JPG, PNG, WEBP, GIF o un vídeo MP4');
+    if (!mediaHasValidSignature(req.body, mimeType)) return sendError(res, 400, 'INVALID_STORY_MEDIA', 'El archivo no contiene un medio válido');
     let filename = '';
     try {
       await store.businessDashboard(req.auth.user.id);
       filename = `story-${randomUUID()}.${extension}`;
       await writeFile(path.join(uploadDirectory, filename), req.body, { flag: 'wx' });
-      return res.status(201).json({ url: `/uploads/${filename}`, mimeType, bytes: req.body.length });
+      return res.status(201).json({ url: `/uploads/${filename}`, mimeType, mediaKind, bytes: req.body.length });
     } catch (error) {
       if (error.message === 'BUSINESS_NOT_ASSIGNED') return sendError(res, 404, error.message, 'Esta cuenta no tiene un negocio asignado');
       if (error.message === 'BUSINESS_PLAN_REQUIRED') return sendError(res, 400, error.message, 'El negocio necesita un plan activo para publicar historias');
       if (filename) await unlink(path.join(uploadDirectory, filename)).catch(() => {});
-      return sendError(res, 500, 'STORY_MEDIA_UPLOAD_FAILED', 'No se pudo guardar la imagen de la historia');
+      return sendError(res, 500, 'STORY_MEDIA_UPLOAD_FAILED', 'No se pudo guardar el archivo de la historia');
     }
   });
   app.put('/api/business/dashboard', authenticate, requireRole('BUSINESS'), async (req, res) => {

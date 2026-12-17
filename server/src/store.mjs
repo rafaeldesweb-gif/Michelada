@@ -141,7 +141,7 @@ const seedPaidBusinessSubscriptions = (state) => {
     if (!business) return;
     const planId = demoUser.planId;
     const startsAt = new Date(Date.now() - (index + 1) * 86400000).toISOString();
-    state.businessSubscriptions.set(business.id, { id: `seed-subscription-${business.id}`, businessId: business.id, planId, contentMode: demoUser.contentMode, startsAt, endsAt: new Date(Date.now() + (365 - index) * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'seed' });
+    state.businessSubscriptions.set(business.id, { id: `seed-subscription-${business.id}`, businessId: business.id, planId, contentMode: 'PHOTOS', startsAt, endsAt: new Date(Date.now() + (365 - index) * 86400000).toISOString(), status: 'ACTIVE', soldBy: 'seed' });
     state.adminOperations.push({ id: `seed-business-payment-${business.id}`, type: 'BUSINESS_PLAN', planId, businessId: business.id, planName: state.businessPlans.find((plan) => plan.id === planId)?.name, label: 'Plan de negocio vendido', detail: `${business.name} · ${planId} · ${methods[index % methods.length]}`, createdAt: startsAt });
   });
 };
@@ -156,18 +156,17 @@ const defaultBusinessContent = (business) => ({
   hours: business.hours || '',
   priceRange: business.priceRange || '$',
   bannerUrl: business.photoUrl || '',
-  photos: (business.media || []).filter((item) => item.mediaKind === 'PHOTO').map((item) => ({ id: item.id, url: item.url, label: 'Foto del catálogo', categoryId: business.categoryId, categoryName: business.category, title: business.title || business.name, text: business.description || business.detail || '' })),
+  photos: (business.media || []).filter((item) => item.mediaKind === 'PHOTO').map((item) => ({ id: item.id, url: item.url, label: 'Foto del catálogo', categoryId: business.categoryId, categoryName: business.category, title: business.title || business.name, priceText: item.priceText || '', text: business.description || business.detail || '' })),
   videos: (business.media || []).filter((item) => item.mediaKind === 'VIDEO').map((item) => ({ id: item.id, url: item.url, title: 'Vídeo promocional', text: '' })),
-  menuItems: (business.menuItems || []).map((item, index) => ({ id: `${business.id}-menu-${index + 1}`, ...item, sortOrder: index + 1 })),
 });
-const contentModeForPlan = (plan, requested) => plan?.maxMenuItems && requested === 'MENU' ? 'MENU' : 'PHOTOS';
+const contentModeForPlan = () => 'PHOTOS';
 
 const seed = () => ({
   users: new Map(),
   sessions: new Map(),
   categories: catalogCategories.map((category) => ({ ...category })),
   businesses: createCatalog(),
-  stories: createCatalog().map((business) => ({ id: `${business.id}-story`, businessId: business.id, name: business.name, text: business.promo.title, photoUrl: business.photoUrl, category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })),
+  stories: createCatalog().map((business) => ({ id: `${business.id}-story`, businessId: business.id, name: business.name, title: business.promo.title, text: business.promo.title, photoUrl: business.photoUrl, mediaKind: 'IMAGE', category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() })),
   plans: [
     { id: 'day', name: 'Pase del día', priceUsdCents: 100, durationHours: 24, megabytes: 1024, bandwidthMbps: 10 },
     { id: 'weekend', name: 'Fin de semana', priceUsdCents: 250, durationHours: 72, megabytes: 3072, bandwidthMbps: 15 },
@@ -307,7 +306,7 @@ export const createMemoryStore = async () => {
       if (session) session.revokedAt = now();
     },
     async listCategories() {
-      return state.categories.map((category) => ({ ...category, businessCount: state.businesses.filter((business) => business.categoryId === category.id || business.category === category.name).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + [...(content.photos || []), ...(content.menuItems || [])].filter((item) => item.categoryId === category.id).length, 0) }));
+      return state.categories.map((category) => ({ ...category, businessCount: state.businesses.filter((business) => business.categoryId === category.id || business.category === category.name).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + (content.photos || []).filter((item) => item.categoryId === category.id).length, 0) }));
     },
     async createCategory({ name }) {
       const cleanName = name.trim();
@@ -333,14 +332,14 @@ export const createMemoryStore = async () => {
           business.category = cleanName;
         }
       });
-      return { ...category, businessCount: state.businesses.filter((business) => business.categoryId === categoryId || business.category === cleanName).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + [...(content.photos || []), ...(content.menuItems || [])].filter((item) => item.categoryId === categoryId).length, 0) };
+      return { ...category, businessCount: state.businesses.filter((business) => business.categoryId === categoryId || business.category === cleanName).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + (content.photos || []).filter((item) => item.categoryId === categoryId).length, 0) };
     },
     async deleteCategory({ categoryId }) {
       const index = state.categories.findIndex((item) => item.id === categoryId);
       if (index < 0) throw new Error('CATEGORY_NOT_FOUND');
       const category = state.categories[index];
       const businessCount = state.businesses.filter((business) => business.categoryId === categoryId || business.category === category.name).length;
-      const productCount = [...state.businessContent.values()].reduce((count, content) => count + [...(content.photos || []), ...(content.menuItems || [])].filter((item) => item.categoryId === categoryId).length, 0);
+      const productCount = [...state.businessContent.values()].reduce((count, content) => count + (content.photos || []).filter((item) => item.categoryId === categoryId).length, 0);
       if (businessCount || productCount) throw new Error('CATEGORY_IN_USE');
       state.categories.splice(index, 1);
       return { id: categoryId };
@@ -359,7 +358,7 @@ export const createMemoryStore = async () => {
       const plan = subscription ? state.businessPlans.find((item) => item.id === subscription.planId) : null;
       const source = state.businessContent.get(businessId) || defaultBusinessContent(business);
       const contentMode = contentModeForPlan(plan, subscription?.contentMode);
-      const content = { ...source, photos: [...(source.photos || [])], videos: [...(source.videos || [])], menuItems: [...(source.menuItems || [])] };
+      const content = { ...source, photos: [...(source.photos || [])], videos: [...(source.videos || [])] };
       return { business, plan: plan ? { id: plan.id, name: plan.name } : null, contentMode, content };
     },
     async listTopBusinesses(userId = null, limit = 20) {
@@ -386,7 +385,7 @@ export const createMemoryStore = async () => {
       state.ratings.set(`${businessId}:${userId}`, rating);
       return (await this.listBusinesses(userId)).find((business) => business.id === businessId);
     },
-    async createStory({ userId, text, photoUrl = '' }) {
+    async createStory({ userId, title = '', text = '', photoUrl = '', mediaKind = 'TEXT' }) {
       const businessId = state.businessOwners.get(userId);
       const business = state.businesses.find((item) => item.id === businessId);
       const subscription = businessId ? state.businessSubscriptions.get(businessId) : null;
@@ -394,7 +393,7 @@ export const createMemoryStore = async () => {
       if (!business) throw new Error('BUSINESS_NOT_ASSIGNED');
       if (!plan || !subscription || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) throw new Error('BUSINESS_PLAN_REQUIRED');
       if (!plan.includesStories) throw new Error('STORIES_NOT_INCLUDED');
-      const story = { id: newId(), businessId: business.id, name: business.title || business.name, text: text.trim(), photoUrl: photoUrl || business.photoUrl || '', category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() };
+      const story = { id: newId(), businessId: business.id, name: business.title || business.name, title: title.trim(), text: text.trim(), photoUrl: photoUrl || business.photoUrl || '', mediaKind, category: business.category, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() };
       state.stories.unshift(story);
       return { ...story };
     },
@@ -422,7 +421,7 @@ export const createMemoryStore = async () => {
       if (!business || !subscription) throw new Error('BUSINESS_NOT_ASSIGNED');
       if (!plan || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) throw new Error('BUSINESS_PLAN_REQUIRED');
       const content = state.businessContent.get(business.id) || defaultBusinessContent(business);
-      return { business: { ...business }, plan, contentMode: contentModeForPlan(plan, subscription.contentMode), content: { ...content, photos: [...(content.photos || [])], videos: [...(content.videos || [])], menuItems: [...(content.menuItems || [])] } };
+      return { business: { ...business }, plan, contentMode: 'PHOTOS', content: { ...content, photos: [...(content.photos || [])], videos: [...(content.videos || [])] } };
     },
     async updateBusinessContent({ userId, content }) {
       const businessId = state.businessOwners.get(userId);
@@ -431,12 +430,11 @@ export const createMemoryStore = async () => {
       const plan = subscription ? state.businessPlans.find((item) => item.id === subscription.planId) : null;
       if (!business) throw new Error('BUSINESS_NOT_ASSIGNED');
       if (!plan || !subscription || subscription.status !== 'ACTIVE' || (subscription.endsAt && subscription.endsAt <= now())) throw new Error('BUSINESS_PLAN_REQUIRED');
-      const mode = contentModeForPlan(plan, subscription.contentMode);
-      if (content.videos.length > plan.maxVideos || (mode === 'PHOTOS' && content.photos.length > plan.maxPhotos) || (mode === 'MENU' && content.menuItems.length > plan.maxMenuItems)) throw new Error('CONTENT_LIMIT_EXCEEDED');
+      if (content.videos.length > plan.maxVideos || content.photos.length > plan.maxPhotos) throw new Error('CONTENT_LIMIT_EXCEEDED');
       business.title = content.title; business.name = content.title; business.slogan = content.slogan; business.description = content.description; business.detail = content.description; business.address = content.address; business.phone = content.phone; business.hours = content.hours; business.priceRange = content.priceRange; business.photoUrl = content.bannerUrl || business.photoUrl;
       const defaultCategoryId = business.categoryId || state.categories.find((category) => category.name === business.category)?.id || state.categories[0]?.id || '';
       const resolveCategory = (value) => { const candidate = state.categories.find((category) => category.id === value || category.name === value); if (value && !candidate) throw new Error('CATEGORY_NOT_FOUND'); return candidate || state.categories.find((category) => category.id === defaultCategoryId); };
-      const normalized = { ...content, bannerLabel: content.bannerLabel || 'Presentación del negocio', bannerUrl: business.photoUrl || '', photos: content.photos.map((item, index) => { const category = resolveCategory(item.categoryId); return { id: item.id || newId(), url: item.url, label: item.label || '', categoryId: category?.id || '', categoryName: category?.name || '', title: item.title, text: item.text || '', sortOrder: index + 1 }; }), videos: content.videos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })), menuItems: content.menuItems.map((item, index) => { const category = resolveCategory(item.categoryId); return { id: item.id || newId(), label: item.label || '', categoryId: category?.id || '', categoryName: category?.name || '', name: item.name, description: item.description || '', priceText: item.priceText || '', sortOrder: index + 1 }; }) };
+      const normalized = { ...content, bannerLabel: content.bannerLabel || 'Presentación del negocio', bannerUrl: business.photoUrl || '', photos: content.photos.map((item, index) => { const category = resolveCategory(item.categoryId); return { id: item.id || newId(), url: item.url, label: item.label || '', categoryId: category?.id || '', categoryName: category?.name || '', title: item.title, priceText: item.priceText || '', text: item.text || '', sortOrder: index + 1 }; }), videos: content.videos.map((item, index) => ({ id: item.id || newId(), url: item.url, label: item.label || '', title: item.title, text: item.text || '', sortOrder: index + 1 })) };
       business.videoUrl = normalized.videos[0]?.url || business.videoUrl || null;
       state.businessContent.set(business.id, normalized);
       return this.businessDashboard(userId);
@@ -481,7 +479,7 @@ export const createMemoryStore = async () => {
       if (!business) throw new Error('BUSINESS_NOT_FOUND');
       if (!plan) throw new Error('BUSINESS_PLAN_NOT_FOUND');
       const startsAt = now();
-      const subscription = { id: newId(), businessId, planId, contentMode: contentModeForPlan(plan, contentMode), soldBy, startsAt, endsAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(), status: 'ACTIVE' };
+      const subscription = { id: newId(), businessId, planId, contentMode: 'PHOTOS', soldBy, startsAt, endsAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(), status: 'ACTIVE' };
       state.businessSubscriptions.set(businessId, subscription);
       const operation = { id: newId(), type: 'BUSINESS_PLAN', planId, planName: plan.name, businessId, label: 'Plan de negocio vendido', detail: `${business.name} · ${plan.name} · ${paymentMethod} · $${(amountCents / 100).toFixed(2)}`, createdAt: subscription.startsAt };
       state.adminOperations.unshift(operation);

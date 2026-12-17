@@ -1,6 +1,6 @@
 # Cuentas de datos de demostración
 
-El catálogo de demostración contiene 8 negocios distribuidos entre las categorías activas, dos visitantes, una cuenta de Administración y el superadmin `Adarvel`. Hay un negocio Básico, uno Impulso y dos negocios de cada plan Business, VIP y Elite: uno con catálogo y otro con menú.
+El catálogo de demostración contiene 8 negocios distribuidos entre las categorías activas, dos visitantes, una cuenta de Administración y el superadmin `Adarvel`. Todos los negocios usan la misma modalidad visual de catálogo.
 
 ## Visitantes
 
@@ -15,11 +15,11 @@ El catálogo de demostración contiene 8 negocios distribuidos entre las categor
 |---|---|---|---|
 | Básico · catálogo | La Brasa Caribe | `demo.negocio.basico@michelada.local` | `NegocioBasico2026!` |
 | Impulso · catálogo | Barra Ola Azul | `demo.negocio.impulso@michelada.local` | `NegocioImpulso2026!` |
-| Business · menú | Sazón del Patio | `demo.negocio.bisness@michelada.local` | `NegocioBisness2026!` |
+| Business · catálogo | Sazón del Patio | `demo.negocio.bisness@michelada.local` | `NegocioBisness2026!` |
 | Business · catálogo | Café Amanecer | `demo.negocio.business.catalogo@michelada.local` | `NegocioBusinessCatalogo2026!` |
-| VIP · menú | Marea Alta | `demo.negocio.vip@michelada.local` | `NegocioVip2026!` |
+| VIP · catálogo | Marea Alta | `demo.negocio.vip@michelada.local` | `NegocioVip2026!` |
 | VIP · catálogo | Boutique Costa Viva | `demo.negocio.vip.catalogo@michelada.local` | `NegocioVipCatalogo2026!` |
-| Elite · menú | Mercadito La Canasta | `demo.negocio.elite@michelada.local` | `NegocioElite2026!` |
+| Elite · catálogo | Mercadito La Canasta | `demo.negocio.elite@michelada.local` | `NegocioElite2026!` |
 | Elite · catálogo | Centro Fuerza | `demo.negocio.elite.catalogo@michelada.local` | `NegocioEliteCatalogo2026!` |
 
 ## Administración
