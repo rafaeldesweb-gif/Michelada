@@ -21,6 +21,7 @@ test('root serves the Michelada demo', async () => withServer(async (base) => {
   const response = await fetch(`${base}/`);
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Michelada/);
+  assert.doesNotMatch(response.headers.get('content-security-policy') || '', /upgrade-insecure-requests/);
 }));
 
 test('demo access creates a direct role session outside production', async () => withServer(async (base) => {
@@ -177,10 +178,10 @@ test('business dashboard follows the assigned plan and saves photos or menu cont
   const dashboard = await (await fetch(`${base}/api/business/dashboard`, { headers })).json();
   assert.equal(dashboard.plan.id, 'bisness');
   assert.equal(dashboard.contentMode, 'MENU');
-  const imageUpload = await fetch(`${base}/api/business/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' }, body: Buffer.from([137, 80, 78, 71]) });
+  const imageUpload = await fetch(`${base}/api/business/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png' }, body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) });
   assert.equal(imageUpload.status, 201);
   assert.match((await imageUpload.json()).url, /^\/uploads\/business-/);
-  const videoUpload = await fetch(`${base}/api/business/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'video/mp4' }, body: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]) });
+  const videoUpload = await fetch(`${base}/api/business/media/upload`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'video/mp4' }, body: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]) });
   assert.equal(videoUpload.status, 201);
   assert.match((await videoUpload.json()).url, /\.mp4$/);
   const update = await fetch(`${base}/api/business/dashboard`, { method: 'PUT', headers, body: JSON.stringify({ title: 'Terraza Demo', slogan: 'Sabor frente al mar', description: 'Carta local', address: 'Malecón 1', phone: '+58 412 000 0000', hours: '08:00-22:00', priceRange: '$$', bannerUrl: 'https://images.unsplash.com/demo', photos: [], videos: [{ url: 'https://storage.googleapis.com/coverr-main/mp4/Mt_Baker.mp4', title: 'Presentación', text: '' }], menuItems: [{ name: 'Hamburguesa Caribe', description: 'Con queso y salsa de la casa', priceText: '$8.00' }] }) });

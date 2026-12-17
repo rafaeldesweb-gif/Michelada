@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,10 +7,15 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val micheladaApiBaseUrl = project.providers.gradleProperty("micheladaApiBaseUrl").orElse("http://10.0.2.2:8080/").get()
+val micheladaApiUri = URI(micheladaApiBaseUrl)
+
 android {
     namespace = "ec.michelada.app"
     compileSdk = 35
-    val apiBaseUrl = project.providers.gradleProperty("micheladaApiBaseUrl").orElse("http://10.0.2.2:8080/").get()
+    require(micheladaApiUri.scheme in setOf("http", "https") && !micheladaApiUri.host.isNullOrBlank() && micheladaApiBaseUrl.endsWith("/")) {
+        "micheladaApiBaseUrl debe ser una URL HTTP(S) absoluta terminada en /"
+    }
 
     defaultConfig {
         applicationId = "ec.michelada.app"
@@ -16,7 +23,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField("String", "API_BASE_URL", "\"$micheladaApiBaseUrl\"")
     }
 
     buildTypes {
@@ -43,6 +50,14 @@ android {
         buildConfig = true
     }
 
+}
+
+tasks.matching { it.name.contains("Release", ignoreCase = true) }.configureEach {
+    doFirst {
+        check(micheladaApiUri.scheme == "https") {
+            "El APK Release necesita micheladaApiBaseUrl=https://.../; HTTP solo está permitido en Debug"
+        }
+    }
 }
 
 dependencies {

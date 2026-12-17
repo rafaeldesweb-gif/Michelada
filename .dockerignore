@@ -1,0 +1,12 @@
+.git
+.gitignore
+node_modules
+server/node_modules
+server/uploads
+server/.env
+deploy.env
+.gradle
+app/build
+build
+.idea
+*.log

@@ -3,6 +3,9 @@
 /app/build/
 server/node_modules/
 server/uploads/
+server/src/uploads/
+server/.env
+deploy.env
 .tooling/
 .android-sdk/
 local.properties

@@ -33,6 +33,7 @@ npm run db:seed
 ```
 
 - `npm run dev` inicia la API con `node --watch` en el puerto `8080` y sirve la demo en `http://localhost:8080`.
+- `npm run dev:lan` inicia el mismo servidor escuchando en la red local, detecta la IPv4 privada y muestra la URL LAN; `LAN_IP=192.168.1.50 npm run dev:lan` permite fijar la interfaz cuando hay varias redes.
 - `npm test` ejecuta las pruebas integrales de `server/test/`.
 - `npm run check` realiza comprobaciones sintácticas de los módulos principales del servidor.
 - `npm run db:seed` carga el catálogo de demostración en la base indicada por `MYSQL_URL`. No usarlo contra datos reales sin confirmar el destino.

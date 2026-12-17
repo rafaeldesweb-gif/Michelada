@@ -4,11 +4,12 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch src/server.mjs",
+    "dev:lan": "node --watch src/dev-lan.mjs",
     "start": "node src/server.mjs",
     "db:seed": "node src/seed.mjs",
     "db:seeds2": "node src/seed2.mjs",
     "test": "node --test",
-    "check": "node --check src/server.mjs && node --check src/store.mjs && node --check src/security.mjs"
+    "check": "node --check src/server.mjs && node --check src/dev-lan.mjs && node --check src/store.mjs && node --check src/security.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -18,7 +19,6 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "helmet": "^8.0.0",
-    "michelada": "file:..",
     "mysql2": "^3.11.5",
     "qrcode": "^1.5.4",
     "zod": "^4.6.7"

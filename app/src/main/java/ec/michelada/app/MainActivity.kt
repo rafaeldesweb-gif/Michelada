@@ -161,7 +161,7 @@ private fun MicheladaApp(repository: MicheladaRepository) {
     var role by rememberSaveable { mutableStateOf(UserRole.USER) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val syncedBusinesses by repository.businesses.collectAsStateWithLifecycle()
+    val syncedBusinesses by repository.businesses.collectAsStateWithLifecycle(initialValue = emptyList())
 
     if (!hasEntered) {
         WelcomeScreen(repository = repository, onEnter = { demoRole ->

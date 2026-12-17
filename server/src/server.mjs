@@ -18,6 +18,19 @@ const router = config.routerApiBaseUrl && config.routerApiToken
 const app = createApp({ store, paypal, router });
 const server = createServer(app);
 
-server.listen(config.port, () => {
-  console.log(`Michelada API escuchando en http://localhost:${config.port} (${store.mode})${bootstrapped ? ' · Superadmin inicial creado' : ''}`);
+server.listen(config.port, '0.0.0.0', () => {
+  console.log(`Michelada API escuchando en ${config.appOrigin} (${store.mode})${bootstrapped ? ' · Superadmin inicial creado' : ''}`);
 });
+
+let shuttingDown = false;
+const shutdown = (signal) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Cerrando Michelada por ${signal}`);
+  server.close(async () => {
+    await store.close?.();
+    process.exit(0);
+  });
+};
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('SIGTERM', () => shutdown('SIGTERM'));

@@ -75,6 +75,15 @@ const avatarHasValidSignature = (buffer, mimeType) => {
   if (mimeType === 'image/gif') return buffer.length >= 6 && ['GIF87a', 'GIF89a'].includes(buffer.toString('ascii', 0, 6));
   return false;
 };
+const mediaHasValidSignature = (buffer, mimeType) => {
+  if (mimeType.startsWith('image/')) return avatarHasValidSignature(buffer, mimeType);
+  if (mimeType === 'video/mp4' || mimeType === 'video/quicktime' || mimeType === 'audio/mp4') return buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp';
+  if (mimeType === 'video/webm' || mimeType === 'audio/webm') return buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+  if (mimeType === 'video/ogg' || mimeType === 'audio/ogg') return buffer.length >= 4 && buffer.toString('ascii', 0, 4) === 'OggS';
+  if (mimeType === 'audio/wav') return buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WAVE';
+  if (mimeType === 'audio/mpeg') return buffer.length >= 3 && (buffer.toString('ascii', 0, 3) === 'ID3' || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0));
+  return false;
+};
 
 export const createApp = ({ store, paypal = null, router = null }) => {
   const app = express();
@@ -82,11 +91,14 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   const uploadDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '../uploads');
   mkdirSync(uploadDirectory, { recursive: true });
   app.disable('x-powered-by');
+  const secureAppOrigin = config.isProduction || config.appOrigin.startsWith('https://');
   app.use(helmet({
+    crossOriginOpenerPolicy: secureAppOrigin ? { policy: 'same-origin' } : false,
     contentSecurityPolicy: {
       directives: {
         'img-src': ["'self'", 'data:', 'https://images.unsplash.com'],
         'media-src': ["'self'", 'https://storage.googleapis.com'],
+        'upgrade-insecure-requests': secureAppOrigin ? [] : null,
       },
     },
   }));
@@ -98,6 +110,8 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   const sendError = (res, status, code, message) => res.status(status).json({ error: code, message });
   const attempts = new Map();
   const authRateLimit = (req, res, next) => {
+    const now = Date.now();
+    if (attempts.size > 1000) for (const [key, value] of attempts) if (value.resetAt <= now) attempts.delete(key);
     const key = `${req.ip}:${req.path}`;
     const current = attempts.get(key) || { count: 0, resetAt: Date.now() + 15 * 60 * 1000 };
     if (current.resetAt <= Date.now()) { current.count = 0; current.resetAt = Date.now() + 15 * 60 * 1000; }
@@ -204,6 +218,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     const extension = messageMediaMimeTypes[mimeType];
     if (!extension) return sendError(res, 400, 'INVALID_MESSAGE_MEDIA', 'Solo puedes enviar imágenes JPG, PNG, WEBP, GIF o audios WEBM, OGG, MP3, M4A o WAV');
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'EMPTY_MESSAGE_MEDIA', 'Selecciona un archivo para enviar');
+    if (!mediaHasValidSignature(req.body, mimeType)) return sendError(res, 400, 'INVALID_MESSAGE_MEDIA', 'El archivo no contiene un medio válido');
     const filename = `message-${randomUUID()}.${extension}`;
     try {
       await writeFile(path.join(uploadDirectory, filename), req.body, { flag: 'wx' });
@@ -261,6 +276,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     const [extension, mediaKind] = mimeTypes[req.get('content-type')?.split(';')[0].trim()] || [];
     if (!extension) return sendError(res, 400, 'INVALID_MEDIA_TYPE', 'Solo puedes subir imágenes JPG, PNG, WEBP o vídeos MP4, WEBM, OGG o MOV');
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) return sendError(res, 400, 'EMPTY_MEDIA', 'Selecciona un archivo para subir');
+    if (!mediaHasValidSignature(req.body, req.get('content-type')?.split(';')[0].trim())) return sendError(res, 400, 'INVALID_MEDIA', 'El archivo no contiene un medio válido');
     try {
       await store.businessDashboard(req.auth.user.id);
       const filename = `business-${randomUUID()}.${extension}`;
@@ -484,7 +500,12 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     try { return res.json({ result: await router.suspend(parsed.data.userId) }); } catch (error) { console.error('[router suspend]', error.message); return sendError(res, 502, 'ROUTER_UNAVAILABLE', 'El router no está disponible'); }
   });
 
-  app.use((error, _req, res, _next) => { console.error('[internal]', error); return sendError(res, 500, 'INTERNAL_ERROR', 'Error interno'); });
+  app.use((error, _req, res, _next) => {
+    if (error?.type === 'entity.too.large') return sendError(res, 413, 'PAYLOAD_TOO_LARGE', 'El archivo o contenido supera el límite permitido');
+    if (error instanceof SyntaxError && error.status === 400) return sendError(res, 400, 'INVALID_JSON', 'El cuerpo JSON no es válido');
+    console.error('[internal]', error);
+    return sendError(res, 500, 'INTERNAL_ERROR', 'Error interno');
+  });
   return app;
 };
 

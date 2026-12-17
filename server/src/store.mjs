@@ -208,18 +208,14 @@ const seed = () => ({
 
 export const createMemoryStore = async () => {
   const state = seed();
-  const passwordHashes = new Map();
 
   const store = {
     mode: 'memory',
+    async close() {},
     async createUser({ name, email, password, role = 'USER', avatarUrl = null, avatar = null }) {
       const normalizedEmail = email.trim().toLowerCase();
       if ([...state.users.values()].some((user) => user.email === normalizedEmail)) throw new Error('EMAIL_ALREADY_EXISTS');
-      let passwordHash = passwordHashes.get(password);
-      if (!passwordHash) {
-        passwordHash = await hashPassword(password);
-        passwordHashes.set(password, passwordHash);
-      }
+      const passwordHash = await hashPassword(password);
       let contactCode;
       do contactCode = `MIC-${randomCode(12)}`; while ([...state.users.values()].some((existing) => existing.contactCode === contactCode));
       const user = { id: newId(), name: name.trim(), email: normalizedEmail, contactCode, passwordHash, avatar: avatar || name.trim().slice(0, 1).toUpperCase(), avatarUrl: avatarUrl || null, role, acceptedLegalAt: now(), createdAt: now() };

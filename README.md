@@ -33,6 +33,21 @@ npm run dev
 
 Después abre `http://localhost:8080`. La demo web usa la misma API, muestra la revista, historias, planes, registro/login y navegación de mensajes/perfil. Puedes pulsar `Explorar sin cuenta` para revisar la interfaz inmediatamente.
 
+Para probar desde otro dispositivo de la misma red Wi-Fi:
+
+```powershell
+npm run dev:lan
+```
+
+El comando detecta una IPv4 privada, escucha en todas las interfaces y muestra la URL LAN que debes abrir en el navegador o usar como base de la app Android. Si el equipo tiene varias redes, puedes fijarla antes de iniciar:
+
+```powershell
+$env:LAN_IP = '192.168.1.50'
+npm run dev:lan
+```
+
+El puerto continúa siendo `PORT` o `8080` por defecto.
+
 El panel `Acceso de demostración` permite entrar con un botón como Visitante, Negocio, Administrador o Superadmin. Solo existe fuera de producción (`DEMO_ACCESS_ENABLED=false` lo desactiva) y no concede privilegios en un despliegue productivo.
 
 En el Centro de operaciones, Superadmin puede abrir la sección `Configuración comercial` para editar planes de Internet, planes de suscripción y promociones. Las fichas son desplegables y muestran solo el nombre visible del plan, sin repetir su identificador técnico. La flecha apunta hacia abajo cuando están cerradas y hacia arriba al abrirse junto con los campos de edición.
@@ -64,8 +79,6 @@ Las migraciones Supabase y MySQL son independientes: aplica `database/supabase/0
 2. Esperar la sincronización de dependencias.
 3. Ejecutar el módulo `app` en un emulador o dispositivo Android.
 
-También puedes compilar sin Android Studio con `./gradlew assembleDebug -PmicheladaApiBaseUrl=http://IP_DEL_PC:8080/`. El permiso HTTP solo se incluye en Debug; para producción usa una URL HTTPS.
-
-El entorno donde se generó esta base no tenía Java ni Android SDK, por lo que el APK no fue compilado localmente.
+También puedes compilar sin Android Studio con `./gradlew assembleDebug -PmicheladaApiBaseUrl=http://IP_DEL_PC:8080/`. Para Release usa `./gradlew assembleRelease -PmicheladaApiBaseUrl=https://api.tu-dominio.com/`; el script rechaza HTTP en esa variante. El permiso HTTP solo se incluye en Debug; el Release local debe firmarse con un keystore externo antes de distribuirlo.
 
 Para un dispositivo físico, compila con `-PmicheladaApiBaseUrl=http://IP_DEL_PC:8080/` y permite el puerto 8080 únicamente dentro de la red local.

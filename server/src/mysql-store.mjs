@@ -91,6 +91,7 @@ export const createMysqlStore = async (url) => {
 
   return {
     mode: 'mysql',
+    async close() { await pool.end(); },
     async createUser({ name, email, password, role = 'USER', avatarUrl = null, avatar = null }) {
       const normalizedEmail = email.trim().toLowerCase();
       const [existing] = await pool.execute('SELECT id FROM users WHERE email = ? LIMIT 1', [normalizedEmail]);

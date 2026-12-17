@@ -17,7 +17,9 @@ services:
       retries: 20
 
   api:
-    build: ./server
+    build:
+      context: .
+      dockerfile: server/Dockerfile
     restart: unless-stopped
     depends_on:
       db:
@@ -28,6 +30,7 @@ services:
       APP_ORIGIN: ${MICHELADA_APP_ORIGIN:-http://localhost:8080}
       SESSION_SECRET: ${MICHELADA_SESSION_SECRET:?Define MICHELADA_SESSION_SECRET}
       MYSQL_URL: mysql://michelada:${MICHELADA_DB_PASSWORD}@db:3306/michelada
+      PLATFORM_FEE_BPS: ${MICHELADA_PLATFORM_FEE_BPS:-1000}
       PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
       PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
       PAYPAL_BASE_URL: ${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}
@@ -38,6 +41,9 @@ services:
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
     ports:
       - "${MICHELADA_API_PORT:-8080}:8080"
+    volumes:
+      - michelada_uploads:/app/uploads
 
 volumes:
   michelada_mysql:
+  michelada_uploads:
