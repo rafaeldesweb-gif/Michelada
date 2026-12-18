@@ -8,7 +8,7 @@ services:
       MYSQL_PASSWORD: ${MICHELADA_DB_PASSWORD:?Define MICHELADA_DB_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MICHELADA_DB_ROOT_PASSWORD:?Define MICHELADA_DB_ROOT_PASSWORD}
     volumes:
-      - michelada_mysql:/var/lib/mysql
+      - ${MICHELADA_MYSQL_DATA_PATH:-michelada_mysql}:/var/lib/mysql
       - ./database/mysql:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
@@ -29,7 +29,13 @@ services:
       PORT: 8080
       APP_ORIGIN: ${MICHELADA_APP_ORIGIN:-http://localhost:8080}
       SESSION_SECRET: ${MICHELADA_SESSION_SECRET:?Define MICHELADA_SESSION_SECRET}
-      MYSQL_URL: mysql://michelada:${MICHELADA_DB_PASSWORD}@db:3306/michelada
+      # MySQL 8.4 usa caching_sha2_password. La recuperación de la clave pública
+      # queda limitada a la red privada efímera de Compose; las conexiones
+      # externas deben usar TLS y no reutilizar esta URL.
+      MYSQL_URL: "mysql://michelada:${MICHELADA_DB_PASSWORD}@db:3306/michelada?allowPublicKeyRetrieval=true"
+      MYSQL_POOL_SIZE: ${MICHELADA_MYSQL_POOL_SIZE:-20}
+      MYSQL_QUEUE_LIMIT: ${MICHELADA_MYSQL_QUEUE_LIMIT:-100}
+      MYSQL_CONNECT_TIMEOUT_MS: ${MICHELADA_MYSQL_CONNECT_TIMEOUT_MS:-10000}
       PLATFORM_FEE_BPS: ${MICHELADA_PLATFORM_FEE_BPS:-1000}
       PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
       PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
@@ -40,9 +46,9 @@ services:
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
     ports:
-      - "${MICHELADA_API_PORT:-8080}:8080"
+      - "${MICHELADA_API_BIND_ADDRESS:-0.0.0.0}:${MICHELADA_API_PORT:-8080}:8080"
     volumes:
-      - michelada_uploads:/app/uploads
+      - ${MICHELADA_UPLOADS_DATA_PATH:-michelada_uploads}:/app/uploads
 
 volumes:
   michelada_mysql:

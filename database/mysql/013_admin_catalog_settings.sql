@@ -1,5 +1,5 @@
 ALTER TABLE internet_plans
-  ADD COLUMN IF NOT EXISTS bandwidth_mbps DECIMAL(10,2) UNSIGNED NOT NULL DEFAULT 10 AFTER megabytes;
+  ADD COLUMN bandwidth_mbps DECIMAL(10,2) UNSIGNED NOT NULL DEFAULT 10 AFTER megabytes;
 
 UPDATE internet_plans SET bandwidth_mbps = CASE id
   WHEN 'day' THEN 10

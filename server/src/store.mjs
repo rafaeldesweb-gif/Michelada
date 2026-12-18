@@ -187,6 +187,7 @@ const seed = () => ({
   businessContent: new Map(),
   adminOperations: [],
   adminPayments: [],
+  auditEvents: [],
   officeExpenses: defaultOfficeExpenses(),
   networkSettings: { contractedMbps: 100 },
   routerSettings: {
@@ -248,13 +249,18 @@ export const createMemoryStore = async () => {
         .sort((left, right) => ({ SUPERADMIN: 0, ADMIN: 1, BUSINESS: 2, USER: 3 }[left.role] ?? 4) - ({ SUPERADMIN: 0, ADMIN: 1, BUSINESS: 2, USER: 3 }[right.role] ?? 4) || left.name.localeCompare(right.name))
         .map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
     },
-    async listMessageDirectoryContacts(userId, search = '') {
+    async listMessageDirectoryContacts(userId, options = {}) {
       const currentUser = state.users.get(userId);
-      const normalizedSearch = String(search || '').trim().toLocaleLowerCase();
-      return [...state.users.values()]
+      const { search, q = '', page = 1, limit = 30 } = typeof options === 'string' ? { search: options } : options;
+      const normalizedSearch = String(search ?? q ?? '').trim().toLocaleLowerCase();
+      const safePage = Math.max(1, Math.floor(Number(page) || 1));
+      const safeLimit = Math.min(50, Math.max(1, Math.floor(Number(limit) || 30)));
+      const contacts = [...state.users.values()]
         .filter((user) => user.id !== userId && (user.role === 'BUSINESS' || (normalizedSearch && (user.role === 'USER' || (currentUser?.role === 'SUPERADMIN' && user.role === 'ADMIN')))) && (!normalizedSearch || `${user.name} ${user.contactCode}`.toLocaleLowerCase().includes(normalizedSearch)))
         .sort((left, right) => left.name.localeCompare(right.name, 'es', { sensitivity: 'base' }))
         .map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+      const offset = (safePage - 1) * safeLimit;
+      return { contacts: contacts.slice(offset, offset + safeLimit), pagination: { page: safePage, limit: safeLimit, total: contacts.length, hasNext: offset + safeLimit < contacts.length } };
     },
     async updateProfile({ userId, name, avatar, avatarUrl = undefined, newPassword = null }) {
       const user = state.users.get(userId);
@@ -304,6 +310,29 @@ export const createMemoryStore = async () => {
     async revokeSession(id) {
       const session = state.sessions.get(id);
       if (session) session.revokedAt = now();
+    },
+    async recordAuditEvent({ actorUserId = null, action, targetType = null, targetId = null, metadata = {} }) {
+      const event = { id: newId(), actorUserId, action: String(action).slice(0, 80), targetType: targetType ? String(targetType).slice(0, 50) : null, targetId: targetId ? String(targetId).slice(0, 80) : null, metadata: metadata && typeof metadata === 'object' ? metadata : {}, createdAt: now() };
+      state.auditEvents.unshift(event);
+      if (state.auditEvents.length > 10000) state.auditEvents.length = 10000;
+      return event;
+    },
+    async listSecurityEvents({ days = 7, page = 1, limit = 30, action = '' } = {}) {
+      const safeDays = Math.min(90, Math.max(1, Math.floor(Number(days) || 7)));
+      const safePage = Math.max(1, Math.floor(Number(page) || 1));
+      const safeLimit = Math.min(50, Math.max(1, Math.floor(Number(limit) || 30)));
+      const cutoff = Date.now() - safeDays * 86400000;
+      const normalizedAction = String(action || '').trim().slice(0, 80);
+      const filtered = state.auditEvents.filter((event) => new Date(event.createdAt).getTime() >= cutoff && (!normalizedAction || event.action === normalizedAction));
+      const offset = (safePage - 1) * safeLimit;
+      const byAction = new Map();
+      const byDay = new Map();
+      for (const event of filtered) {
+        byAction.set(event.action, (byAction.get(event.action) || 0) + 1);
+        const day = event.createdAt.slice(0, 10);
+        byDay.set(day, (byDay.get(day) || 0) + 1);
+      }
+      return { events: filtered.slice(offset, offset + safeLimit), pagination: { page: safePage, limit: safeLimit, total: filtered.length, hasNext: offset + safeLimit < filtered.length }, summary: { total: filtered.length, blocked: filtered.filter((event) => event.action === 'AUTH_RATE_LIMITED').length, failedLogins: filtered.filter((event) => event.action === 'AUTH_LOGIN_FAILURE').length, byAction: [...byAction.entries()].map(([eventAction, count]) => ({ action: eventAction, count })).sort((left, right) => right.count - left.count), byDay: [...byDay.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([date, count]) => ({ date, count })) } };
     },
     async listCategories() {
       return state.categories.map((category) => ({ ...category, businessCount: state.businesses.filter((business) => business.categoryId === category.id || business.category === category.name).length, productCount: [...state.businessContent.values()].reduce((count, content) => count + (content.photos || []).filter((item) => item.categoryId === category.id).length, 0) }));
@@ -511,6 +540,25 @@ export const createMemoryStore = async () => {
       const sales = payments.map((payment) => ({ ...payment, amount: (payment.amountCents / 100).toFixed(2), planName: payment.planName || operationsById.get(payment.operationId)?.planName || 'Extra promocional', label: operationsById.get(payment.operationId)?.label || payment.saleType }));
       return { range: { from: range.from, to: range.to }, summary: { salesCount: payments.length, totalCents: payments.reduce((sum, payment) => sum + payment.amountCents, 0), codesSold: payments.filter((payment) => payment.saleType === 'INTERNET_CODE').length, businessPlansSold: payments.filter((payment) => payment.saleType === 'BUSINESS_PLAN').length }, byPaymentMethod, byDay: [...byDayMap.values()].sort((left, right) => left.date.localeCompare(right.date)), codesByPlan: [...codesByPlan.values()], businessPlansByType: [...businessPlansByType.values()], byProductSector: [...byProductSector.values()], sales: sales.slice(0, 100) };
     },
+    async listAdminVisitors({ q = '', page = 1, limit = 30 } = {}) {
+      const search = String(q || '').trim().toLocaleLowerCase();
+      const safePage = Math.max(1, Number(page) || 1);
+      const safeLimit = Math.min(50, Math.max(1, Number(limit) || 30));
+      const visitors = [...state.users.values()]
+        .filter((user) => user.role === 'USER')
+        .filter((user) => !search || [user.name, user.email].some((value) => String(value || '').toLocaleLowerCase().startsWith(search)))
+        .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+      const assigned = state.bandwidthAssignments;
+      const visitorRows = visitors.map((user) => {
+        const activation = assigned.get(user.id);
+        const active = Boolean(activation && (!activation.expiresAt || activation.expiresAt > now()));
+        const plan = state.plans.find((item) => item.id === activation?.planId);
+        return { id: user.id, name: user.name, email: user.email, status: active ? 'Con conexión activa' : 'Sin conexión activa', planId: active ? activation.planId : null, planName: active ? plan?.name || activation.planId : null, megabytesTotal: active ? activation.megabytesTotal || 0 : 0, megabytesUsed: active ? activation.megabytesUsed || 0 : 0, bandwidthMbps: active ? activation.bandwidthMbps || plan?.bandwidthMbps || 0 : 0 };
+      });
+      const offset = (safePage - 1) * safeLimit;
+      const total = visitorRows.length;
+      return { visitors: visitorRows.slice(offset, offset + safeLimit), pagination: { page: safePage, limit: safeLimit, total, hasNext: offset + safeLimit < total } };
+    },
     async adminDashboard() {
       const users = [...state.users.values()].filter((user) => user.role === 'USER');
       const assigned = state.bandwidthAssignments;
@@ -522,11 +570,12 @@ export const createMemoryStore = async () => {
       const salesAnalytics = buildSalesAnalytics(state.adminOperations, state.plans, state.businessPlans);
       const todayKey = new Date().toISOString().slice(0, 10);
       const adminUsers = users.map((user) => { const activation = assigned.get(user.id); const active = Boolean(activation && (!activation.expiresAt || activation.expiresAt > now())); const plan = state.plans.find((item) => item.id === activation?.planId); return { id: user.id, name: user.name, email: user.email, status: active ? 'Con conexión activa' : 'Sin conexión activa', planId: active ? activation.planId : null, planName: active ? plan?.name || activation.planId : null, megabytesTotal: active ? activation.megabytesTotal || 0 : 0, megabytesUsed: active ? activation.megabytesUsed || 0 : 0, bandwidthMbps: active ? activation.bandwidthMbps || plan?.bandwidthMbps || 0 : 0 }; });
-      const networkTraffic = buildNetworkTrafficAnalytics(adminUsers, state.networkSettings.contractedMbps);
+      const activeAdminUsers = adminUsers.filter((user) => user.status === 'Con conexión activa');
+      const networkTraffic = buildNetworkTrafficAnalytics(activeAdminUsers, state.networkSettings.contractedMbps);
       return {
         metrics: { totalUsers: users.length, currentConnections, enteredToday: activity.at(-1).entered, exitedToday: activity.at(-1).exited, totalBusinesses: state.businesses.length, paidBusinesses, businessDebtors: Math.max(state.businesses.length - paidBusinesses, 0), businesses: state.businesses.length, operationsToday: state.adminOperations.filter((operation) => operation.createdAt.slice(0, 10) === todayKey).length },
         activity,
-        users: adminUsers,
+        users: activeAdminUsers,
         networkSettings: { ...state.networkSettings },
         routerSettings: { ...state.routerSettings, days: [...state.routerSettings.days] },
         networkTraffic,

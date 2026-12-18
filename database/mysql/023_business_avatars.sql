@@ -1,2 +1,2 @@
 ALTER TABLE businesses
-  ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500) NULL AFTER photo_url;
+  ADD COLUMN avatar_url VARCHAR(500) NULL AFTER photo_url;

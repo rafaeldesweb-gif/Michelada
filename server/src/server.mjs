@@ -7,7 +7,11 @@ import { createPaypalClient } from './paypal.mjs';
 import { createRouterClient } from './router.mjs';
 import { bootstrapSuperadmin } from './bootstrap.mjs';
 
-const store = config.mysqlUrl ? await createMysqlStore(config.mysqlUrl) : await createMemoryStore();
+const store = config.mysqlUrl ? await createMysqlStore(config.mysqlUrl, {
+  connectionLimit: config.mysqlPoolSize,
+  queueLimit: config.mysqlQueueLimit,
+  connectTimeout: config.mysqlConnectTimeoutMs,
+}) : await createMemoryStore();
 const bootstrapped = await bootstrapSuperadmin(store, { email: config.bootstrapAdminEmail, password: config.bootstrapAdminPassword });
 const paypal = config.paypalClientId && config.paypalClientSecret
   ? createPaypalClient({ clientId: config.paypalClientId, clientSecret: config.paypalClientSecret, baseUrl: config.paypalBaseUrl })

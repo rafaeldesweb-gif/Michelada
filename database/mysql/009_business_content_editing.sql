@@ -1,9 +1,9 @@
 ALTER TABLE business_subscriptions
-  ADD COLUMN IF NOT EXISTS content_mode VARCHAR(10) NOT NULL DEFAULT 'PHOTOS' AFTER plan_id;
+  ADD COLUMN content_mode VARCHAR(10) NOT NULL DEFAULT 'PHOTOS' AFTER plan_id;
 
 ALTER TABLE businesses
-  ADD COLUMN IF NOT EXISTS slogan VARCHAR(120) NULL AFTER title,
-  ADD COLUMN IF NOT EXISTS banner_label VARCHAR(80) NULL AFTER slogan;
+  ADD COLUMN slogan VARCHAR(120) NULL AFTER title,
+  ADD COLUMN banner_label VARCHAR(80) NULL AFTER slogan;
 
 CREATE TABLE IF NOT EXISTS business_owners (
   business_id CHAR(36) PRIMARY KEY,

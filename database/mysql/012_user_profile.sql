@@ -1,5 +1,5 @@
 ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500) NULL AFTER password_hash;
+  ADD COLUMN avatar_url VARCHAR(500) NULL AFTER password_hash;
 
 ALTER TABLE users
   MODIFY COLUMN avatar_url VARCHAR(500) NULL;

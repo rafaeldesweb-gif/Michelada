@@ -1,16 +1,16 @@
 /* Campos públicos de la tarjeta enriquecida y relación administrador-negocio. */
 ALTER TABLE businesses
-  ADD COLUMN IF NOT EXISTS title VARCHAR(160) NULL AFTER name,
-  ADD COLUMN IF NOT EXISTS description VARCHAR(500) NULL AFTER detail,
-  ADD COLUMN IF NOT EXISTS address VARCHAR(240) NULL AFTER action,
-  ADD COLUMN IF NOT EXISTS latitude DECIMAL(10,7) NULL AFTER address,
-  ADD COLUMN IF NOT EXISTS longitude DECIMAL(10,7) NULL AFTER latitude,
-  ADD COLUMN IF NOT EXISTS phone VARCHAR(40) NULL AFTER longitude,
-  ADD COLUMN IF NOT EXISTS hours VARCHAR(100) NULL AFTER phone,
-  ADD COLUMN IF NOT EXISTS price_range VARCHAR(10) NULL AFTER hours,
-  ADD COLUMN IF NOT EXISTS rating DECIMAL(2,1) NULL AFTER price_range,
-  ADD COLUMN IF NOT EXISTS photo_url VARCHAR(500) NULL AFTER rating,
-  ADD COLUMN IF NOT EXISTS video_url VARCHAR(500) NULL AFTER photo_url;
+  ADD COLUMN title VARCHAR(160) NULL AFTER name,
+  ADD COLUMN description VARCHAR(500) NULL AFTER detail,
+  ADD COLUMN address VARCHAR(240) NULL AFTER action,
+  ADD COLUMN latitude DECIMAL(10,7) NULL AFTER address,
+  ADD COLUMN longitude DECIMAL(10,7) NULL AFTER latitude,
+  ADD COLUMN phone VARCHAR(40) NULL AFTER longitude,
+  ADD COLUMN hours VARCHAR(100) NULL AFTER phone,
+  ADD COLUMN price_range VARCHAR(10) NULL AFTER hours,
+  ADD COLUMN rating DECIMAL(2,1) NULL AFTER price_range,
+  ADD COLUMN photo_url VARCHAR(500) NULL AFTER rating,
+  ADD COLUMN video_url VARCHAR(500) NULL AFTER photo_url;
 
 CREATE TABLE IF NOT EXISTS business_admins (
   business_id CHAR(36) NOT NULL,

@@ -1,0 +1,460 @@
+GUIA COMPLETA DE INSTALACION Y PUESTA EN PRODUCCION
+MICHELADA
+Fecha de la guia: 2026-12-18
+
+OBJETIVO
+========
+Instalar Michelada en un PC nuevo, preparar Debian, configurar almacenamiento,
+Docker, MySQL, red Wi-Fi, firewall, acceso SUPERADMIN, backups, actualizaciones
+y comenzar a introducir datos reales en produccion.
+
+REGLAS IMPORTANTES
+===================
+- WSL sirve para pruebas. Produccion debe usar Debian instalado directamente.
+- La aplicacion no debe particionar automaticamente el disco.
+- No guardar secretos en GitHub.
+- No ejecutar docker compose down -v sin confirmar que se pueden borrar los datos.
+- No introducir datos reales hasta completar la lista final de aceptacion.
+
+1. MATERIALES
+=============
+Hardware:
+- PC dedicado para servidor.
+- CPU x86_64 de 4 nucleos o superior.
+- 16 GB de RAM recomendados.
+- SSD principal de 500 GB o superior.
+- Segundo disco para datos y backups.
+- Tarjeta Ethernet.
+- Adaptador Wi-Fi compatible con modo punto de acceso (AP mode).
+- Cable Ethernet.
+- UPS o no-break.
+- Router y conexion a Internet.
+- Telefono u otro PC para pruebas.
+- USB para instalar Debian.
+- Acceso administrativo al repositorio GitHub.
+
+Recomendaciones:
+- Internet por Ethernet.
+- Adaptador Wi-Fi separado para crear la red de usuarios.
+- IP LAN fija para el servidor.
+- No usar el mismo adaptador Wi-Fi para Internet y punto de acceso.
+
+2. DECISIONES PREVIAS
+=====================
+Definir antes de instalar:
+- Nombre del servidor.
+- IP fija LAN, por ejemplo 192.168.1.36.
+- Rango DHCP de la red Wi-Fi.
+- Nombre y contrasena del Wi-Fi.
+- Usuario administrador de Debian.
+- Correo del SUPERADMIN.
+- Dominio o direccion para acceso remoto.
+- Acceso remoto del SUPERADMIN: VPN recomendada, o HTTPS publico.
+- Ubicacion de backups.
+- Retencion de auditorias.
+- Capacidad inicial y futura del almacenamiento.
+
+3. PREPARAR EL PC
+==================
+1. Entrar en BIOS/UEFI.
+2. Actualizar firmware si es necesario.
+3. Activar virtualizacion de CPU.
+4. Activar arranque UEFI.
+5. Activar Wake-on-LAN si se necesita.
+6. Configurar arranque desde USB.
+7. Comprobar SSD, segundo disco, RAM y adaptador Wi-Fi.
+8. Conectar Ethernet al router.
+9. Conectar el UPS.
+
+4. INSTALAR DEBIAN
+==================
+Instalar Debian estable de 64 bits directamente en el servidor.
+
+Distribucion recomendada del disco principal:
+- EFI: 512 MB.
+- /boot: 1 GB.
+- /: 40-60 GB.
+- Swap: 4-8 GB.
+- /srv/michelada: espacio restante.
+
+Si existe un segundo disco:
+- Usarlo para /srv/michelada.
+- Usar ext4 u otro sistema estable aprobado.
+- Montarlo mediante UUID en /etc/fstab.
+- Comprobar el montaje antes de iniciar Docker.
+
+La aplicacion no crea particiones. La particion, el sistema de archivos y el montaje
+persistente requieren revision, backup y validacion del administrador.
+
+5. USUARIO Y SEGURIDAD DEL SISTEMA
+===================================
+1. Crear un usuario normal, por ejemplo michelada.
+2. Incluirlo en el grupo sudo.
+3. No ejecutar la aplicacion con root.
+4. Usar contrasena fuerte.
+5. Crear acceso SSH mediante clave.
+6. Desactivar SSH de root.
+7. Desactivar SSH por contrasena despues de probar la clave.
+8. Configurar nombre del equipo, zona horaria y sincronizacion de hora.
+9. Instalar actualizaciones de seguridad y reiniciar.
+
+6. ELEMENTOS A INSTALAR
+========================
+Sistema:
+- Git.
+- Curl.
+- ca-certificates.
+- OpenSSH Server.
+- UFW.
+- Fail2ban.
+- smartmontools.
+- rsync.
+- unzip.
+- openssl.
+- Herramientas de diagnostico de red.
+
+Wi-Fi:
+- hostapd.
+- dnsmasq o NetworkManager.
+- iw.
+- rfkill.
+
+Aplicacion:
+- Docker Engine.
+- Docker Compose Plugin.
+- Node.js 20 o superior para tareas administrativas.
+- npm.
+- MySQL 8.4 mediante Docker Compose.
+- Caddy o Nginx como proxy HTTPS.
+- WireGuard o VPN equivalente para SUPERADMIN.
+
+Android Studio, JDK y Android SDK solo son necesarios para compilar Android en el
+equipo de desarrollo.
+
+7. CONFIGURAR LA RED
+=====================
+Ejemplo de red:
+- IP servidor: 192.168.1.36.
+- Red fisica: 192.168.1.0/24.
+- IP del punto de acceso: 192.168.50.1.
+- DHCP Wi-Fi: 192.168.50.100-192.168.50.240.
+- API interna: puerto 8080.
+- HTTPS: puerto 443.
+
+Configurar punto de acceso, DHCP, DNS local y aislamiento entre clientes.
+Los clientes no deben acceder directamente a MySQL, SSH ni Docker.
+
+8. FIREWALL
+===========
+Reglas generales:
+- Denegar entradas por defecto.
+- Permitir salidas.
+- Permitir SSH solo desde la red administrativa.
+- Permitir API solo desde la LAN.
+- Permitir HTTPS desde Internet solo si se usa acceso publico.
+- No publicar MySQL 3306.
+- No publicar Docker.
+- Cerrar puertos innecesarios.
+
+Script del proyecto: ops/firewall/apply-ufw.sh
+
+Docker puede publicar puertos fuera de algunas reglas tradicionales de UFW. Por eso
+tambien hay que limitar los puertos publicados, usar redes internas Docker y validar
+desde otro equipo que los puertos no autorizados estan cerrados.
+
+En WSL UFW es solo una prueba. La persistencia debe validarse en Debian fisico con
+systemd.
+
+9. ALMACENAMIENTO
+=================
+Crear y verificar:
+- /opt/michelada                 Codigo y despliegue.
+- /etc/michelada                 Configuracion protegida.
+- /srv/michelada/data/mysql      Base de datos.
+- /srv/michelada/data/uploads    Fotos, videos y archivos.
+- /srv/michelada/backups/mysql   Copias MySQL.
+- /srv/michelada/logs            Logs.
+
+Script del proyecto: ops/storage/prepare-linux-storage.sh
+
+Comprobar disco montado, permisos de MySQL y Node, y backups en otro disco.
+
+10. OBTENER EL CODIGO
+=====================
+1. Crear clave SSH exclusiva para el servidor.
+2. Anadir la clave publica como Deploy Key en GitHub.
+3. Clonar el repositorio en /opt/michelada.
+4. Comprobar rama o etiqueta de produccion.
+5. Confirmar el commit desplegado.
+6. No guardar tokens personales ni secretos en el repositorio.
+
+11. CONFIGURACION DE PRODUCCION
+================================
+Crear deploy.env protegido, fuera del repositorio o con permisos restrictivos.
+
+Debe contener:
+- NODE_ENV=production.
+- IP LAN y puerto correctos.
+- APP_ORIGIN HTTPS real.
+- Contrasena MySQL fuerte.
+- Contrasena root MySQL fuerte.
+- SESSION_SECRET de al menos 43 caracteres.
+- Pool MySQL dimensionado.
+- Credenciales del router si se integra.
+- Credenciales de PayPal si se utiliza.
+- Bootstrap temporal del SUPERADMIN.
+
+Usar rutas persistentes:
+MICHELADA_MYSQL_DATA_PATH=/srv/michelada/data/mysql
+MICHELADA_UPLOADS_DATA_PATH=/srv/michelada/data/uploads
+
+Nunca usar los valores del archivo de ejemplo en produccion.
+
+12. MYSQL Y MIGRACIONES
+=======================
+1. Comprobar Docker y el disco montado.
+2. Validar docker-compose.
+3. Iniciar MySQL.
+4. Revisar logs de inicializacion.
+5. Confirmar que todas las migraciones terminan sin errores.
+6. Confirmar tablas e indices.
+7. Confirmar estado saludable del contenedor.
+8. No borrar el volumen para solucionar errores.
+
+La base debe contener usuarios, sesiones, negocios, mensajes, auditorias, pagos,
+planes, red, trafico, operaciones administrativas e indices de escalabilidad.
+
+En las pruebas locales MySQL 8.4 alcanzo 44 tablas y 177 indices.
+
+13. INICIAR LA API
+==================
+1. Construir la imagen.
+2. Iniciar el servicio.
+3. Revisar logs.
+4. Consultar /api/health.
+5. Confirmar status ok y mode mysql.
+6. Confirmar que el frontend se sirve.
+7. Confirmar que no usa memoria.
+8. Confirmar que el puerto solo esta expuesto donde corresponde.
+
+Respuesta esperada:
+{"status":"ok","mode":"mysql"}
+
+14. ARRANQUE AUTOMATICO
+=======================
+1. Configurar Docker para iniciar con Debian.
+2. Crear servicio systemd.
+3. Hacerlo depender de red, disco montado y Docker.
+4. Ejecutar docker compose up -d.
+5. Reiniciar el servidor.
+6. Comprobar MySQL, API, firewall y Wi-Fi.
+7. Consultar /api/health.
+8. Probar corte electrico y recuperacion.
+
+No considerar terminado el autoarranque hasta superar una prueba real de reinicio.
+
+15. WIFI CONTROLADO POR LA APP
+==============================
+1. Configurar hostapd.
+2. Crear SSID y contrasena fuerte.
+3. Crear DHCP y DNS local.
+4. Definir rango de usuarios.
+5. Aplicar aislamiento entre clientes.
+6. Comprobar acceso a la App.
+7. Comprobar bloqueo de MySQL, SSH y Docker.
+8. Verificar usuarios conectados.
+9. Verificar limites de velocidad.
+10. Probar desconexion y reconexion.
+
+Validar con el hardware definitivo; WSL no sustituye al servidor fisico.
+
+16. SUPERADMIN DESDE INTERNET
+=============================
+Opcion recomendada:
+Internet -> VPN -> Debian -> API -> SUPERADMIN
+
+Configurar VPN, claves individuales, revocacion de dispositivos, firewall, HTTPS,
+sesiones seguras, rotacion de secretos, registro de accesos, rate limiting y MFA si
+esta disponible.
+
+Si se expone directamente a Internet:
+- Usar HTTPS obligatorio.
+- Utilizar proxy inverso.
+- No exponer directamente Node.
+- No publicar MySQL ni Docker.
+- Limitar por IP cuando sea posible.
+- Validar SUPERADMIN en el servidor, no solo en el frontend.
+
+17. ACTUALIZACIONES DESDE GITHUB
+================================
+1. Crear etiqueta de version.
+2. Hacer backup de MySQL y archivos.
+3. Activar mantenimiento si procede.
+4. Ejecutar git fetch.
+5. Descargar version aprobada.
+6. Revisar commit.
+7. Ejecutar pruebas.
+8. Construir imagen.
+9. Aplicar migraciones necesarias.
+10. Reiniciar API.
+11. Comprobar /api/health, login y SUPERADMIN.
+12. Revisar logs.
+13. Registrar version y mantener rollback.
+
+No hacer automaticamente git pull sin revisar ni docker compose down -v.
+
+18. BACKUPS
+===========
+Base de datos:
+- Backup diario.
+- Backup antes de actualizaciones y migraciones.
+- Varias versiones retenidas.
+- Copia en otro disco.
+- Copia externa.
+- Prueba periodica de restauracion.
+
+Archivos:
+- Fotos.
+- Videos.
+- Documentos.
+- Auditorias.
+- Configuracion no secreta.
+- Certificados.
+- Configuracion Wi-Fi.
+
+Proteger backups contra borrado, ransomware, alteracion desde la App y usuarios.
+
+19. AUDITORIA Y SEGURIDAD
+=========================
+El Centro de operaciones del SUPERADMIN debe mostrar:
+- Login fallido.
+- Rate limit y bloqueos.
+- IP, fecha y hora.
+- Usuario afectado.
+- Endpoint atacado.
+- Cambios de cuentas, planes, pagos y red.
+- Intentos de rutas protegidas.
+- Cambios de privilegios.
+- Acciones administrativas.
+
+No registrar contrasenas, tokens ni claves completas. Enmascarar datos sensibles.
+
+20. PRUEBAS ANTES DE DATOS REALES
+==================================
+Sistema:
+- Reinicio normal.
+- Corte electrico.
+- Perdida de Internet.
+- Perdida del disco de datos.
+- Restauracion de backup.
+- Reinicio Docker y MySQL.
+- Recuperacion del Wi-Fi.
+
+Seguridad:
+- Login correcto e incorrecto repetido.
+- Acceso sin sesion.
+- Rol incorrecto.
+- Cambio de cuenta ajena.
+- Modificacion de pagos desde frontend.
+- Endpoints protegidos.
+- Archivos peligrosos o demasiado grandes.
+- Peticiones masivas.
+- IP no autorizada.
+
+Escalabilidad:
+- Miles de usuarios de prueba.
+- Busqueda por nombre y codigo.
+- Paginacion.
+- Mensajes y auditorias.
+- Usuarios conectados y trafico.
+- Medicion de tiempos de respuesta.
+
+Wi-Fi:
+- Varios telefonos.
+- Desconexion y reconexion.
+- Limites de velocidad.
+- Aislamiento.
+- Acceso autorizado.
+- Bloqueo de servicios internos.
+
+21. PRIMER SUPERADMIN REAL
+==========================
+1. Arrancar con bootstrap temporal.
+2. Iniciar sesion desde red segura.
+3. Confirmar rol SUPERADMIN.
+4. Cambiar contrasena.
+5. Crear administrador secundario sin SUPERADMIN.
+6. Eliminar BOOTSTRAP_ADMIN_EMAIL.
+7. Eliminar BOOTSTRAP_ADMIN_PASSWORD.
+8. Reiniciar API.
+9. Confirmar que bootstrap ya no funciona.
+10. Probar HTTPS o VPN.
+
+22. DATOS COMERCIALES REALES
+============================
+Configurar nombre, datos legales, privacidad, terminos, planes, precios, limites,
+llamadas, mensajeria, pagos, router, ancho de banda, categorias, gastos y alertas.
+
+No utilizar datos de demostracion como datos de produccion.
+
+23. CARGA REAL PROGRESIVA
+=========================
+Fase piloto:
+- 5-10 usuarios autorizados.
+- 1-2 negocios reales.
+- Pagos en sandbox.
+- Wi-Fi y auditorias.
+- Backup y supervision SUPERADMIN.
+
+Fase inicial:
+- Grupo pequeno de usuarios.
+- Vigilar CPU, RAM, disco, MySQL, red, logs y errores.
+- Vigilar intentos de ataque.
+- No importar miles de registros sin medir el impacto.
+
+Produccion completa:
+- Activar el alta oficial.
+- Permitir datos reales.
+- Mantener backups y monitoreo.
+- Documentar actualizaciones.
+- No modificar la base directamente sin backup y procedimiento.
+
+24. LISTA FINAL DE ACEPTACION
+==============================
+[ ] Debian fisico instalado.
+[ ] IP fija configurada.
+[ ] Wi-Fi funcionando.
+[ ] Firewall activo.
+[ ] HTTPS o VPN configurado.
+[ ] Docker inicia automaticamente.
+[ ] MySQL inicia automaticamente.
+[ ] API inicia automaticamente.
+[ ] /api/health responde en modo MySQL.
+[ ] Migraciones sin errores.
+[ ] Indices verificados.
+[ ] Backup restaurado en una prueba.
+[ ] SUPERADMIN probado remotamente.
+[ ] Credenciales temporales eliminadas.
+[ ] Datos demo separados de produccion.
+[ ] Logs y auditorias visibles.
+[ ] MySQL no es accesible desde usuarios.
+[ ] Puertos innecesarios cerrados.
+[ ] Actualizacion GitHub documentada.
+[ ] Rollback probado.
+[ ] Dispositivo Wi-Fi probado.
+[ ] Varios usuarios probados.
+
+ESTADO DE LAS PRUEBAS LOCALES
+==============================
+- WSL Debian preparado para pruebas.
+- Docker Desktop integrado con Debian.
+- Almacenamiento separado creado en WSL.
+- MySQL 8.4 verificado.
+- API verificada en modo MySQL.
+- UFW probado dentro de WSL.
+- La validacion definitiva de red, Wi-Fi, VPN, autoarranque y backups debe hacerse
+  en Debian fisico.
+
+FIN DE LA GUIA
+===============
+

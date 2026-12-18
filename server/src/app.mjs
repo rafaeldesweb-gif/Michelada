@@ -27,6 +27,11 @@ const profileSchema = z.object({
   newPassword: z.string().min(8).max(128).optional().or(z.literal('')),
 }).refine((data) => Boolean(data.currentPassword) === Boolean(data.newPassword), { message: 'Para cambiar la contraseña debes indicar la actual y la nueva', path: ['newPassword'] });
 const messageSchema = z.object({ recipientId: z.string().min(1), body: z.string().trim().min(1).max(2000) });
+const messageDirectoryQuerySchema = z.object({
+  q: z.string().trim().max(80).default(''),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+});
 const messagePayloadPrefix = '__MICHELADA_MESSAGE__';
 const parseInternalMessagePayload = (body) => {
   if (!body.startsWith(messagePayloadPrefix)) return null;
@@ -48,6 +53,17 @@ const internetPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(8
 const businessPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().min(2).max(240), priceUsdCents: z.number().int().min(0).max(100000000), maxPhotos: z.number().int().min(0).max(500), maxMenuItems: z.number().int().min(0).max(500), maxVideos: z.number().int().min(0).max(100), internetGigabytes: z.number().int().min(0).max(10000), features: z.array(z.string().trim().min(1).max(180)).max(20) });
 const promoPlanUpdateSchema = z.object({ name: z.string().trim().min(2).max(120), priceUsdCents: z.number().int().min(1).max(100000000), durationDays: z.number().int().min(1).max(3650) });
 const adminReportQuerySchema = z.object({ period: z.enum(['TODAY', 'WEEK', 'LAST_30', 'MONTH', 'RANGE']).default('TODAY'), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
+const adminVisitorsQuerySchema = z.object({
+  q: z.string().trim().max(80).default(''),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+});
+const securityEventsQuerySchema = z.object({
+  days: z.coerce.number().int().min(1).max(90).default(7),
+  action: z.string().trim().max(80).default(''),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+});
 const networkSettingsSchema = z.object({ contractedMbps: z.number().positive().max(100000) });
 const routerSettingsSchema = z.object({
   name: z.string().trim().min(2).max(80),
@@ -109,6 +125,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   app.use(express.static(demoDirectory, { index: 'index.html' }));
 
   const sendError = (res, status, code, message) => res.status(status).json({ error: code, message });
+  const recordSecurityEvent = (req, action, metadata = {}) => store.recordAuditEvent({ action, targetType: 'HTTP', targetId: req.path, metadata: { ip: req.socket?.remoteAddress || 'unknown', method: req.method, userAgent: String(req.get('user-agent') || '').slice(0, 200), ...metadata } }).catch(() => {});
   const attempts = new Map();
   const authRateLimit = (req, res, next) => {
     const now = Date.now();
@@ -118,7 +135,7 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     if (current.resetAt <= Date.now()) { current.count = 0; current.resetAt = Date.now() + 15 * 60 * 1000; }
     current.count += 1;
     attempts.set(key, current);
-    if (current.count > 10) return sendError(res, 429, 'TOO_MANY_ATTEMPTS', 'Demasiados intentos. Espera unos minutos.');
+    if (current.count > 10) { void recordSecurityEvent(req, 'AUTH_RATE_LIMITED', { attemptCount: current.count }); return sendError(res, 429, 'TOO_MANY_ATTEMPTS', 'Demasiados intentos. Espera unos minutos.'); }
     return next();
   };
 
@@ -178,9 +195,9 @@ export const createApp = ({ store, paypal = null, router = null }) => {
 
   app.post('/api/auth/login', authRateLimit, async (req, res) => {
     const parsed = loginSchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, 'INVALID_LOGIN', 'Correo o contraseña inválidos');
+    if (!parsed.success) { await recordSecurityEvent(req, 'AUTH_LOGIN_FAILURE', { reason: 'INVALID_REQUEST' }); return sendError(res, 400, 'INVALID_LOGIN', 'Correo o contraseña inválidos'); }
     const user = await store.findUserByEmail(parsed.data.email);
-    if (!user || !(await verifyPassword(parsed.data.password, user.passwordHash))) return sendError(res, 401, 'INVALID_LOGIN', 'Correo o contraseña inválidos');
+    if (!user || !(await verifyPassword(parsed.data.password, user.passwordHash))) { await recordSecurityEvent(req, 'AUTH_LOGIN_FAILURE', { reason: 'INVALID_CREDENTIALS', emailDomain: parsed.data.email.split('@')[1]?.toLowerCase() || 'unknown' }); return sendError(res, 401, 'INVALID_LOGIN', 'Correo o contraseña inválidos'); }
     const session = await store.createSession(user.id, parsed.data.deviceId);
     const token = createAccessToken(session.id, config.sessionSecret);
     return res.json({ token, user: publicUser(user), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() });
@@ -369,7 +386,11 @@ export const createApp = ({ store, paypal = null, router = null }) => {
   });
 
   app.get('/api/messages/contacts', authenticate, async (req, res) => res.json({ contacts: await store.listMessageContacts(req.auth.user.id) }));
-  app.get('/api/messages/contacts/directory', authenticate, async (req, res) => res.json({ contacts: await store.listMessageDirectoryContacts(req.auth.user.id, String(req.query.q || '').slice(0, 80)) }));
+  app.get('/api/messages/contacts/directory', authenticate, async (req, res) => {
+    const parsed = messageDirectoryQuerySchema.safeParse(req.query);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_CONTACT_DIRECTORY_QUERY', 'La búsqueda de contactos no es válida');
+    return res.json(await store.listMessageDirectoryContacts(req.auth.user.id, parsed.data));
+  });
   app.get('/api/messages/capabilities', authenticate, async (req, res) => {
     const recipientId = String(req.query.recipientId || '').trim();
     if (!recipientId) return sendError(res, 400, 'RECIPIENT_REQUIRED', 'Selecciona un contacto');
@@ -406,6 +427,16 @@ export const createApp = ({ store, paypal = null, router = null }) => {
     return res.status(201).json({ code: await store.issueCode({ ...parsed.data, issuedBy: req.auth.user.id }) });
   });
   app.get('/api/admin/dashboard', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (_req, res) => res.json(await store.adminDashboard()));
+  app.get('/api/admin/visitors', authenticate, requireRole('ADMIN', 'SUPERADMIN'), async (req, res) => {
+    const parsed = adminVisitorsQuerySchema.safeParse(req.query);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_ADMIN_VISITORS_QUERY', 'La búsqueda de visitantes no es válida');
+    return res.json(await store.listAdminVisitors(parsed.data));
+  });
+  app.get('/api/admin/security/events', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
+    const parsed = securityEventsQuerySchema.safeParse(req.query);
+    if (!parsed.success) return sendError(res, 400, 'INVALID_SECURITY_EVENTS_QUERY', 'La consulta de seguridad no es válida');
+    return res.json(await store.listSecurityEvents(parsed.data));
+  });
   app.get('/api/admin/categories', authenticate, requireRole('SUPERADMIN'), async (_req, res) => res.json({ categories: await store.listCategories() }));
   app.post('/api/admin/categories', authenticate, requireRole('SUPERADMIN'), async (req, res) => {
     const parsed = categorySchema.safeParse(req.body);

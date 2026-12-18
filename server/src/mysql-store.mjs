@@ -85,8 +85,16 @@ const buildNetworkTrafficAnalytics = (users, dailyRows = [], userRows = [], cont
   return { rangeDays: 30, currentMbps: Number(currentMbps.toFixed(1)), averageDailyMbps: Number(averageDailyMbps.toFixed(1)), averageWeeklyMbps: Number(averageWeeklyMbps.toFixed(1)), peakMbps: Number(peakMbps.toFixed(1)), points, userConsumption, performance: buildNetworkPerformanceAnalytics({ currentMbps: Number(currentMbps.toFixed(1)), points }, contractedMbps) };
 };
 
-export const createMysqlStore = async (url) => {
-  const pool = mysql.createPool(url);
+export const createMysqlStore = async (url, poolOptions = {}) => {
+  const pool = mysql.createPool({
+    uri: url,
+    waitForConnections: true,
+    connectionLimit: poolOptions.connectionLimit || 20,
+    queueLimit: poolOptions.queueLimit ?? 100,
+    connectTimeout: poolOptions.connectTimeout || 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 0,
+  });
   await pool.query('SELECT 1');
 
   return {
@@ -115,15 +123,22 @@ export const createMysqlStore = async (url) => {
       const [rows] = await pool.execute(contactsQuery, isAdministration ? [userId] : [userId, userId, userId, userId]);
       return rows.map(userFromRow).map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
     },
-    async listMessageDirectoryContacts(userId, search = '') {
-      const normalizedSearch = String(search || '').trim();
+    async listMessageDirectoryContacts(userId, options = {}) {
+      const { search, q = '', page = 1, limit = 30 } = typeof options === 'string' ? { search: options } : options;
+      const normalizedSearch = String(search ?? q ?? '').trim();
+      const safePage = Math.max(1, Math.floor(Number(page) || 1));
+      const safeLimit = Math.min(50, Math.max(1, Math.floor(Number(limit) || 30)));
+      const offset = (safePage - 1) * safeLimit;
       const [currentRows] = await pool.execute('SELECT role FROM users WHERE id = ? LIMIT 1', [userId]);
       const isSuperadmin = currentRows[0]?.role === 'SUPERADMIN';
       const roleClause = normalizedSearch ? (isSuperadmin ? "u.role IN ('USER', 'BUSINESS', 'ADMIN')" : "u.role IN ('USER', 'BUSINESS')") : "u.role = 'BUSINESS'";
-      const searchClause = normalizedSearch ? ' AND (u.name LIKE ? OR u.contact_code LIKE ?)' : '';
-      const searchValue = `%${normalizedSearch}%`;
-      const [rows] = await pool.execute(`SELECT u.* FROM users u WHERE u.id <> ? AND ${roleClause}${searchClause} ORDER BY u.name ASC`, normalizedSearch ? [userId, searchValue, searchValue] : [userId]);
-      return rows.map(userFromRow).map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+      const searchClause = normalizedSearch ? " AND (u.name LIKE CONCAT(?, '%') OR u.contact_code LIKE CONCAT(?, '%'))" : '';
+      const baseParams = normalizedSearch ? [userId, normalizedSearch, normalizedSearch] : [userId];
+      const [[countRow]] = await pool.execute(`SELECT COUNT(*) AS total FROM users u WHERE u.id <> ? AND ${roleClause}${searchClause}`, baseParams);
+      const [rows] = await pool.execute(`SELECT u.* FROM users u WHERE u.id <> ? AND ${roleClause}${searchClause} ORDER BY u.name ASC, u.id ASC LIMIT ? OFFSET ?`, [...baseParams, safeLimit, offset]);
+      const contacts = rows.map(userFromRow).map((user) => ({ id: user.id, name: user.name, displayName: user.name, avatar: user.avatar || user.name.slice(0, 1).toUpperCase(), ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}), role: user.role }));
+      const total = Number(countRow?.total || 0);
+      return { contacts, pagination: { page: safePage, limit: safeLimit, total, hasNext: offset + contacts.length < total } };
     },
     async updateProfile({ userId, name, avatar, avatarUrl = undefined, newPassword = null }) {
       const cleanName = name.trim();
@@ -139,6 +154,24 @@ export const createMysqlStore = async (url) => {
     async createSession(userId, deviceId) { const id = newId(); await pool.execute('UPDATE auth_sessions SET revoked_at = UTC_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL', [userId]); await pool.execute('INSERT INTO auth_sessions (id, user_id, device_id, expires_at) VALUES (?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY))', [id, userId, deviceId || 'unknown']); return { id, userId, deviceId: deviceId || 'unknown', lastSeenAt: new Date().toISOString() }; },
     async getSession(id) { const [rows] = await pool.execute('SELECT * FROM auth_sessions WHERE id = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP() LIMIT 1', [id]); if (!rows[0]) return null; await pool.execute('UPDATE auth_sessions SET last_seen_at = UTC_TIMESTAMP() WHERE id = ?', [id]); return { id: rows[0].id, userId: rows[0].user_id, deviceId: rows[0].device_id, lastSeenAt: new Date().toISOString() }; },
     async revokeSession(id) { await pool.execute('UPDATE auth_sessions SET revoked_at = UTC_TIMESTAMP() WHERE id = ?', [id]); },
+    async recordAuditEvent({ actorUserId = null, action, targetType = null, targetId = null, metadata = {} }) { const [result] = await pool.execute('INSERT INTO audit_events (actor_user_id, action, target_type, target_id, metadata_json) VALUES (?, ?, ?, ?, ?)', [actorUserId, String(action).slice(0, 80), targetType ? String(targetType).slice(0, 50) : null, targetId ? String(targetId).slice(0, 80) : null, JSON.stringify(metadata && typeof metadata === 'object' ? metadata : {})]); return { id: String(result.insertId), actorUserId, action, targetType, targetId, metadata, createdAt: new Date().toISOString() }; },
+    async listSecurityEvents({ days = 7, page = 1, limit = 30, action = '' } = {}) {
+      const safeDays = Math.min(90, Math.max(1, Math.floor(Number(days) || 7)));
+      const safePage = Math.max(1, Math.floor(Number(page) || 1));
+      const safeLimit = Math.min(50, Math.max(1, Math.floor(Number(limit) || 30)));
+      const offset = (safePage - 1) * safeLimit;
+      const actionClause = action ? ' AND action = ?' : '';
+      const baseParams = action ? [safeDays, action] : [safeDays];
+      const [[countRow], [summaryRows], [dayRows], [eventRows]] = await Promise.all([
+        pool.execute(`SELECT COUNT(*) AS total FROM audit_events WHERE created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ${safeDays} DAY)${actionClause}`, action ? [action] : []),
+        pool.execute(`SELECT action, COUNT(*) AS count FROM audit_events WHERE created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ${safeDays} DAY)${actionClause} GROUP BY action ORDER BY count DESC`, action ? [action] : []),
+        pool.execute(`SELECT DATE(created_at) AS date, COUNT(*) AS count FROM audit_events WHERE created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ${safeDays} DAY)${actionClause} GROUP BY DATE(created_at) ORDER BY date`, action ? [action] : []),
+        pool.execute(`SELECT id, actor_user_id AS actorUserId, action, target_type AS targetType, target_id AS targetId, metadata_json AS metadataJson, created_at AS createdAt FROM audit_events WHERE created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ${safeDays} DAY)${actionClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...(action ? [action] : []), safeLimit, offset]),
+      ]);
+      const total = Number(countRow[0]?.total || 0);
+      const events = eventRows.map((row) => ({ id: row.id, actorUserId: row.actorUserId, action: row.action, targetType: row.targetType, targetId: row.targetId, metadata: typeof row.metadataJson === 'string' ? JSON.parse(row.metadataJson) : (row.metadataJson || {}), createdAt: iso(row.createdAt) }));
+      return { events, pagination: { page: safePage, limit: safeLimit, total, hasNext: offset + events.length < total }, summary: { total, blocked: Number(summaryRows.find((row) => row.action === 'AUTH_RATE_LIMITED')?.count || 0), failedLogins: Number(summaryRows.find((row) => row.action === 'AUTH_LOGIN_FAILURE')?.count || 0), byAction: summaryRows.map((row) => ({ action: row.action, count: Number(row.count) })), byDay: dayRows.map((row) => ({ date: String(row.date).slice(0, 10), count: Number(row.count) })) } };
+    },
     async listCategories() {
       const [rows] = await pool.execute('SELECT c.id, c.name, c.sort_order AS sortOrder, COUNT(DISTINCT b.id) AS businessCount, (SELECT COUNT(*) FROM business_content_items i WHERE i.category_id = c.id AND i.active = 1) AS productCount FROM categories c LEFT JOIN businesses b ON b.category = c.name AND b.active = 1 WHERE c.active = 1 GROUP BY c.id, c.name, c.sort_order ORDER BY c.sort_order, c.name');
       return rows.map((row) => ({ id: row.id, name: row.name, sortOrder: Number(row.sortOrder), businessCount: Number(row.businessCount), productCount: Number(row.productCount) }));
@@ -376,6 +409,18 @@ export const createMysqlStore = async (url) => {
       const sectorLabels = { INTERNET_CODE: 'Códigos de Internet', BUSINESS_PLAN: 'Planes a negocios', PROMOTION: 'Promociones' };
       return { range: { from: startKey, to: endKey }, summary: { salesCount: Number(summary[0].salesCount), totalCents: Number(summary[0].totalCents), codesSold: Number(summary[0].codesSold || 0), businessPlansSold: Number(summary[0].businessPlansSold || 0) }, byPaymentMethod: ['CASH', 'CARD', 'TRANSFER'].map((paymentMethod) => { const row = methods.find((item) => item.paymentMethod === paymentMethod); return { paymentMethod, salesCount: Number(row?.salesCount || 0), amountCents: Number(row?.amountCents || 0) }; }), byDay: byDay.map((row) => ({ date: row.date instanceof Date ? row.date.toISOString().slice(0, 10) : String(row.date).slice(0, 10), codesSold: Number(row.codesSold || 0), businessPlansSold: Number(row.businessPlansSold || 0), amountCents: Number(row.amountCents || 0) })), codesByPlan: codesByPlan.map((row) => ({ planId: row.planId, planName: row.planName || row.planId, count: Number(row.count || 0) })), businessPlansByType: businessPlansByType.map((row) => ({ planId: row.planId, planName: row.planName || row.planId, count: Number(row.count || 0) })), byProductSector: byProductSector.map((row) => ({ saleType: row.saleType, label: sectorLabels[row.saleType] || row.saleType, count: Number(row.count || 0), amountCents: Number(row.amountCents || 0) })), sales: sales.map((row) => ({ ...row, amountCents: Number(row.amountCents), amount: (Number(row.amountCents) / 100).toFixed(2), paidAt: iso(row.paidAt) })) };
     },
+    async listAdminVisitors({ q = '', page = 1, limit = 30 } = {}) {
+      const search = String(q || '').trim();
+      const safePage = Math.max(1, Number(page) || 1);
+      const safeLimit = Math.min(50, Math.max(1, Number(limit) || 30));
+      const offset = (safePage - 1) * safeLimit;
+      const searchClause = search ? ' AND (u.name LIKE CONCAT(?, \'%\') OR u.email LIKE CONCAT(?, \'%\'))' : '';
+      const searchParams = search ? [search, search] : [];
+      const [[countRow]] = await pool.query(`SELECT COUNT(*) AS total FROM users u WHERE u.role = 'USER'${searchClause}`, searchParams);
+      const [rows] = await pool.query(`SELECT u.id, u.name, u.email, CASE WHEN a.user_id IS NULL THEN 'Sin conexión activa' ELSE 'Con conexión activa' END AS status, a.plan_id AS planId, COALESCE(a.megabytes_total, 0) AS megabytesTotal, COALESCE(a.megabytes_used, 0) AS megabytesUsed, COALESCE(ip.name, a.plan_id) AS planName, COALESCE(ip.bandwidth_mbps, 0) AS bandwidthMbps FROM users u LEFT JOIN (SELECT user_id, MAX(started_at) AS latest_started FROM internet_activations WHERE status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) GROUP BY user_id) latest ON latest.user_id = u.id LEFT JOIN internet_activations a ON a.user_id = latest.user_id AND a.started_at = latest.latest_started LEFT JOIN internet_plans ip ON ip.id = a.plan_id WHERE u.role = 'USER'${searchClause} ORDER BY u.name, u.id LIMIT ? OFFSET ?`, [...searchParams, safeLimit, offset]);
+      const total = Number(countRow?.total || 0);
+      return { visitors: rows.map((row) => ({ ...row, megabytesTotal: Number(row.megabytesTotal || 0), megabytesUsed: Number(row.megabytesUsed || 0), bandwidthMbps: Number(row.bandwidthMbps || 0) })), pagination: { page: safePage, limit: safeLimit, total, hasNext: offset + safeLimit < total } };
+    },
     async adminDashboard() {
       const [[userCount], [current], [entered], [exited], [businessCount], [paidBusinesses], [operationsToday]] = await Promise.all([
         pool.query("SELECT COUNT(*) AS count FROM users WHERE role = 'USER'"),
@@ -386,7 +431,7 @@ export const createMysqlStore = async (url) => {
         pool.query("SELECT COUNT(DISTINCT business_id) AS count FROM business_subscriptions WHERE status = 'ACTIVE' AND ends_at > UTC_TIMESTAMP()"),
         pool.query('SELECT COUNT(*) AS count FROM admin_operations WHERE created_at >= UTC_DATE()'),
       ]);
-      const [users] = await pool.query("SELECT u.id, u.name, u.email, CASE WHEN a.user_id IS NULL THEN 'Sin conexión activa' ELSE 'Con conexión activa' END AS status, a.plan_id AS planId, COALESCE(a.megabytes_total, 0) AS megabytesTotal, COALESCE(a.megabytes_used, 0) AS megabytesUsed, COALESCE(ip.name, a.plan_id) AS planName, COALESCE(ip.bandwidth_mbps, 0) AS bandwidthMbps FROM users u LEFT JOIN (SELECT user_id, MAX(started_at) AS latest_started FROM internet_activations WHERE status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) GROUP BY user_id) latest ON latest.user_id = u.id LEFT JOIN internet_activations a ON a.user_id = latest.user_id AND a.started_at = latest.latest_started LEFT JOIN internet_plans ip ON ip.id = a.plan_id WHERE u.role = 'USER' ORDER BY u.name");
+      const [users] = await pool.query("SELECT u.id, u.name, u.email, CASE WHEN a.user_id IS NULL THEN 'Sin conexión activa' ELSE 'Con conexión activa' END AS status, a.plan_id AS planId, COALESCE(a.megabytes_total, 0) AS megabytesTotal, COALESCE(a.megabytes_used, 0) AS megabytesUsed, COALESCE(ip.name, a.plan_id) AS planName, COALESCE(ip.bandwidth_mbps, 0) AS bandwidthMbps FROM users u LEFT JOIN (SELECT user_id, MAX(started_at) AS latest_started FROM internet_activations WHERE status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()) GROUP BY user_id) latest ON latest.user_id = u.id LEFT JOIN internet_activations a ON a.user_id = latest.user_id AND a.started_at = latest.latest_started LEFT JOIN internet_plans ip ON ip.id = a.plan_id WHERE u.role = 'USER' AND a.user_id IS NOT NULL ORDER BY u.name");
       const [businesses] = await pool.query("SELECT b.id, b.name, b.category, (SELECT s.plan_id FROM business_subscriptions s WHERE s.business_id = b.id ORDER BY s.created_at DESC LIMIT 1) AS planId, (SELECT bp.name FROM business_subscriptions s JOIN business_plans bp ON bp.id = s.plan_id WHERE s.business_id = b.id ORDER BY s.created_at DESC LIMIT 1) AS planName, (SELECT s.content_mode FROM business_subscriptions s WHERE s.business_id = b.id ORDER BY s.created_at DESC LIMIT 1) AS contentMode, CASE WHEN EXISTS (SELECT 1 FROM business_subscriptions s WHERE s.business_id = b.id AND s.status = 'ACTIVE' AND s.ends_at > UTC_TIMESTAMP()) THEN 'Pagado' ELSE 'Pendiente' END AS status, (SELECT s.ends_at FROM business_subscriptions s WHERE s.business_id = b.id ORDER BY s.created_at DESC LIMIT 1) AS endsAt FROM businesses b WHERE b.active = 1 ORDER BY b.created_at DESC, b.sort_order, b.name LIMIT 80");
       const [operations] = await pool.query("SELECT id, operation_type AS type, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.label')), operation_type) AS label, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.detail')), '') AS detail, created_at AS createdAt, expires_at AS expiresAt, CASE WHEN expires_at IS NULL OR expires_at > UTC_TIMESTAMP() THEN 'ACTIVE' ELSE 'EXPIRED' END AS status FROM admin_operations ORDER BY created_at DESC LIMIT 12");
       const plans = await this.listPlans();

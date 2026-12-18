@@ -1,5 +1,5 @@
 ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS contact_code VARCHAR(24) NULL UNIQUE AFTER email;
+  ADD COLUMN contact_code VARCHAR(24) NULL UNIQUE AFTER email;
 
 UPDATE users
 SET contact_code = CONCAT('MIC-', UPPER(SUBSTRING(REPLACE(id, '-', ''), 1, 16)))

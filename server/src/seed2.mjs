@@ -17,6 +17,7 @@ const connection = await mysql.createConnection({
   user: decodeURIComponent(parsed.username),
   password: decodeURIComponent(parsed.password),
   database: decodeURIComponent(parsed.pathname.replace(/^\//, '')),
+  ...(parsed.searchParams.get('allowPublicKeyRetrieval') === 'true' ? { allowPublicKeyRetrieval: true } : {}),
   multipleStatements: true,
 });
 
@@ -33,8 +34,23 @@ const migrations = [
   '009_business_content_editing.sql', '010_promo_video_expiration.sql', '011_business_content_labels.sql', '012_user_profile.sql',
   '013_admin_catalog_settings.sql', '014_network_settings.sql', '015_office_expenses.sql', '016_office_expense_period.sql',
   '017_message_thread_hides.sql', '019_user_contact_codes.sql', '020_message_thread_reads.sql', '021_business_plan_name.sql',
-  '022_business_item_categories.sql', '023_business_avatars.sql', '024_office_expense_recurring.sql', '025_story_media.sql', '026_story_titles_and_media.sql',
+  '022_business_item_categories.sql', '023_business_avatars.sql', '024_office_expense_recurring.sql', '025_story_media.sql', '026_story_titles_and_media.sql', '027_scalability_indexes.sql',
 ];
+
+const ensureSchema = async () => {
+  const [required] = await connection.query(`
+    SELECT COUNT(*) AS present_columns
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND ((table_name = 'users' AND column_name = 'contact_code')
+        OR (table_name = 'businesses' AND column_name = 'title')
+        OR (table_name = 'business_content_items' AND column_name = 'category_id'))
+  `);
+  if (Number(required[0]?.present_columns) === 3) return;
+  const [usersTable] = await connection.query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users' LIMIT 1");
+  if (usersTable.length) throw new Error('SCHEMA_INCOMPLETE: la base ya contiene tablas pero no tiene todas las migraciones; aplica las migraciones pendientes con copia de seguridad');
+  for (const migration of migrations) await connection.query(await sqlFile(migration));
+};
 
 /*
  * Borra los datos operativos del catálogo y conserva la configuración de
@@ -79,7 +95,7 @@ const seedBusinessPlans = async () => {
 };
 
 try {
-  for (const migration of migrations) await connection.query(await sqlFile(migration));
+  await ensureSchema();
   await connection.beginTransaction();
   await resetSeedData();
   await seedInternetPlans();

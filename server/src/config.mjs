@@ -6,6 +6,9 @@ const sessionSecret = rawSessionSecret || 'development-only-michelada-session-se
 const port = Number(process.env.PORT || 8080);
 const appOrigin = process.env.APP_ORIGIN || 'http://localhost:8080';
 const mysqlUrl = process.env.MYSQL_URL || '';
+const mysqlPoolSize = Number(process.env.MYSQL_POOL_SIZE || 20);
+const mysqlQueueLimit = Number(process.env.MYSQL_QUEUE_LIMIT || 100);
+const mysqlConnectTimeoutMs = Number(process.env.MYSQL_CONNECT_TIMEOUT_MS || 10000);
 const platformFeeBps = Number(process.env.PLATFORM_FEE_BPS || 1000);
 const isProduction = nodeEnv === 'production';
 
@@ -15,6 +18,9 @@ if (!['http:', 'https:'].includes(parsedAppOrigin.protocol) || parsedAppOrigin.p
   throw new Error('APP_ORIGIN debe ser un origen HTTP(S) sin ruta ni parámetros');
 }
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT debe ser un puerto entre 1 y 65535');
+if (!Number.isInteger(mysqlPoolSize) || mysqlPoolSize < 1 || mysqlPoolSize > 100) throw new Error('MYSQL_POOL_SIZE debe estar entre 1 y 100');
+if (!Number.isInteger(mysqlQueueLimit) || mysqlQueueLimit < 0 || mysqlQueueLimit > 10000) throw new Error('MYSQL_QUEUE_LIMIT debe estar entre 0 y 10000');
+if (!Number.isInteger(mysqlConnectTimeoutMs) || mysqlConnectTimeoutMs < 1000 || mysqlConnectTimeoutMs > 120000) throw new Error('MYSQL_CONNECT_TIMEOUT_MS debe estar entre 1000 y 120000');
 if (!Number.isFinite(platformFeeBps) || platformFeeBps < 0 || platformFeeBps > 10000) throw new Error('PLATFORM_FEE_BPS debe estar entre 0 y 10000');
 if (isProduction && !rawSessionSecret) throw new Error('SESSION_SECRET debe configurarse explícitamente en producción');
 if (isProduction && sessionSecret.length < 43) throw new Error('SESSION_SECRET debe tener al menos 43 caracteres en producción');
@@ -37,6 +43,9 @@ export const config = Object.freeze({
   appOrigin,
   sessionSecret,
   mysqlUrl,
+  mysqlPoolSize,
+  mysqlQueueLimit,
+  mysqlConnectTimeoutMs,
   paypalClientId: process.env.PAYPAL_CLIENT_ID || '',
   paypalClientSecret: process.env.PAYPAL_CLIENT_SECRET || '',
   paypalBaseUrl,
